@@ -45,6 +45,8 @@ internal fun PhysicalCenteringReadings(model: DjiAttitudeViewModel = viewModel()
         state.stopping -> "Завершаем обмен с DJI…"
         state.reason == CenteringStop.SOURCE_CHANGED -> "Камера остановлена или изменился её источник"
         state.reason != null -> checkNotNull(state.reason).label()
+        state.hold == CenteringStop.TARGET_LOST -> "Поиск цели"
+        state.hold == CenteringStop.CENTERED -> "Цель в центре · ожидание кадра"
         state.steps.lastOrNull()?.number == state.completedSteps + 1 -> "Выполняется шаг"
         else -> "Ожидается свежий кадр"
     }

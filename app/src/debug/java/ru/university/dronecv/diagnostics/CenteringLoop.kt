@@ -28,6 +28,7 @@ internal data class CenteringPolicy(
     val frameTimeoutMs: Long,
     val stepLimit: Int,
     val stopOnInvalidFrame: Boolean = false,
+    val continuous: Boolean = false,
 )
 
 internal sealed interface CenteringStepResult {
@@ -62,13 +63,14 @@ internal suspend fun runCenteringLoop(
     policy: CenteringPolicy,
     nowNs: () -> Long,
     onFrame: (TargetSignal, requiredAfterNs: Long, CenteringFrameIssue?) -> Unit,
+    onHold: (CenteringStop) -> Unit = {},
     move: suspend (step: Int, CenteringDirection, TargetSignal, requiredAfterNs: Long) -> CenteringStepResult,
 ): CenteringStop {
     var afterNs = startNs
     var completedSteps = 0
     var firstFrameId = 0L
     while (true) {
-        val (frame, issue) = withTimeoutOrNull(policy.frameTimeoutMs) {
+        suspend fun nextFrame(): Pair<TargetSignal, CenteringFrameIssue?> {
             var frame: TargetSignal
             var issue: CenteringFrameIssue?
             do {
@@ -79,15 +81,28 @@ internal suspend fun runCenteringLoop(
                 issue = frame.centeringIssue(afterNs, nowNs(), policy.maxFrameAgeMs)
                 onFrame(frame, afterNs, issue)
             } while (issue != null && (!policy.stopOnInvalidFrame || issue.stop == null))
-            frame to issue
-        } ?: return CenteringStop.FRAME_TIMEOUT
+            return frame to issue
+        }
+        val (frame, issue) = if (policy.continuous) nextFrame()
+            else withTimeoutOrNull(policy.frameTimeoutMs) { nextFrame() } ?: return CenteringStop.FRAME_TIMEOUT
         issue?.stop?.let { return it }
-        val offset = frame.horizontalOffsetPercent ?: return CenteringStop.TARGET_LOST
-        val direction = offset.centeringDirection() ?: return CenteringStop.CENTERED
+        val offset = frame.horizontalOffsetPercent
+        val hold = if (offset == null) CenteringStop.TARGET_LOST else if (offset.centeringDirection() == null) CenteringStop.CENTERED else null
+        if (hold != null) {
+            if (!policy.continuous) return hold
+            if (hold == CenteringStop.CENTERED) completedSteps = 0
+            onHold(hold)
+            continue
+        }
+        val direction = checkNotNull(offset).centeringDirection()!!
         if (completedSteps >= policy.stepLimit) return CenteringStop.STEP_LIMIT
 
         when (val result = move(completedSteps + 1, direction, frame, afterNs)) {
-            is CenteringStepResult.Stopped -> return result.reason
+            is CenteringStepResult.Stopped -> {
+                if (!policy.continuous || result.reason !in setOf(CenteringStop.CENTERED, CenteringStop.TARGET_LOST)) return result.reason
+                if (result.reason == CenteringStop.CENTERED) completedSteps = 0
+                onHold(result.reason)
+            }
             is CenteringStepResult.Reconsider -> firstFrameId = result.firstFrameId
             is CenteringStepResult.Completed -> {
                 afterNs = result.elapsedRealtimeNs

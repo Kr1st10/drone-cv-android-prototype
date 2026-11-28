@@ -10,11 +10,14 @@ internal val PHYSICAL_CENTERING_POLICY = CenteringPolicy(
     frameTimeoutMs = 6_000,
     stepLimit = 5,
     stopOnInvalidFrame = true,
+    continuous = true,
 )
 
 internal data class PhysicalCenteringUi(
     val running: Boolean = false,
     val stopping: Boolean = false,
+    val ready: Boolean = false,
+    val hold: CenteringStop? = null,
     val completedSteps: Int = 0,
     val offsetPercent: Double? = null,
     val captureToSignalMs: Double? = null,

@@ -110,7 +110,7 @@ internal class DjiAttitudeViewModel(
         mutableCentering.value = PhysicalCenteringUi(running = true)
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val session = checkNotNull(currentCoroutineContext()[Job])
-            val frames = Channel<TargetSignal>(32)
+            val frames = Channel<TargetSignal>(Channel.CONFLATED)
             val port = CenteringPort()
             // The observer and the final USB admission both run under the controller's source lock.
             var latestObservation: TargetSignal? = null
@@ -128,7 +128,20 @@ internal class DjiAttitudeViewModel(
             )
             try {
                 if (observation != null) {
-                    reason = runCenteringLoop(frames, startNs, PHYSICAL_CENTERING_POLICY, nowNs, ::recordFrame) { step, direction, frame, afterNs ->
+                    val opening = Attempt(DjiAction.CENTER) { }
+                    withContext(Dispatchers.IO + UsbPermissionNotice { active ->
+                        mutableCentering.update { it.copy(detail = if (active) "Подтвердите доступ к WeAct в Android" else null) }
+                    }) {
+                        port.opened = openTransport(opening) {
+                            val connection = openWeAct()
+                            port.reopen = connection.reopenAfterDetach
+                            connection.serial
+                        }
+                    }
+                    val readyNs = nowNs()
+                    mutableCentering.update { it.copy(ready = true) }
+                    reason = runCenteringLoop(frames, readyNs, PHYSICAL_CENTERING_POLICY, nowNs, ::recordFrame,
+                        onHold = { hold -> mutableCentering.update { it.copy(hold = hold, completedSteps = if (hold == CenteringStop.CENTERED) 0 else it.completedSteps, steps = if (hold == CenteringStop.CENTERED) emptyList() else it.steps) } }) { step, direction, frame, afterNs ->
                         runCenteringStep(port, step, direction) { admit ->
                             val sourceActive = controller.withActiveYoloSource { source ->
                                 session.ensureActive()
@@ -154,6 +167,7 @@ internal class DjiAttitudeViewModel(
                 throw cancelled
             } catch (error: Exception) {
                 Log.w(CENTERING_TAG, "Centering session failed", error)
+                mutableCentering.update { it.copy(detail = (error as? IOException)?.displayFailure() ?: if (error is SecurityException) "Доступ к WeAct не предоставлен" else "Ошибка обмена с WeAct") }
                 reason = CenteringStop.ERROR
             } finally {
                 observation?.close()
@@ -198,7 +212,7 @@ internal class DjiAttitudeViewModel(
     }
 
     private fun recordFrame(frame: TargetSignal) {
-        mutableCentering.update { it.copy(offsetPercent = frame.horizontalOffsetPercent,
+        mutableCentering.update { it.copy(hold = null, offsetPercent = frame.horizontalOffsetPercent,
             captureToSignalMs = frame.captureToSignalMs, frameAgeMs = frame.stamp.ageAt(nowNs())) }
     }
 

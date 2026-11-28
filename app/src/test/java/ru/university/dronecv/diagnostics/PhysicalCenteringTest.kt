@@ -28,7 +28,7 @@ class PhysicalCenteringTest {
         val start = 10_000_000_000L
         fun now() = start + testScheduler.currentTime * 1_000_000
         val result = async {
-            runCenteringLoop(frames, start, PHYSICAL_CENTERING_POLICY, ::now,
+            runCenteringLoop(frames, start, PHYSICAL_CENTERING_POLICY.copy(continuous = false), ::now,
                 onFrame = { frame, _, issue -> decisions += frame.frameId to issue }) { step, direction, frame, _ ->
                 requests += Triple(step, direction, frame.frameId)
                 replies.receive()
@@ -70,7 +70,7 @@ class PhysicalCenteringTest {
         frames.send(frame(1, start + 1, now, x = 80))
         frames.send(frame(2, now - 1, now, x = 80))
 
-        val stop = runCenteringLoop(frames, start, PHYSICAL_CENTERING_POLICY, { now }, { _, _, _ -> }) { _, _, _, _ ->
+        val stop = runCenteringLoop(frames, start, PHYSICAL_CENTERING_POLICY.copy(continuous = false), { now }, { _, _, _ -> }) { _, _, _, _ ->
             error("A stale result must stop the session before requesting movement")
         }
         assertEquals(CenteringStop.STALE_FRAME, stop)
@@ -85,7 +85,7 @@ class PhysicalCenteringTest {
         val now = start + 1_250_000_000
         var commands = 0
         val result = async {
-            runCenteringLoop(frames, start, PHYSICAL_CENTERING_POLICY, { now }, { _, _, _ -> }) { _, _, _, _ ->
+            runCenteringLoop(frames, start, PHYSICAL_CENTERING_POLICY.copy(continuous = false), { now }, { _, _, _ -> }) { _, _, _, _ ->
                 commands++
                 transmitted.complete(Unit)
                 reply.await()
@@ -104,7 +104,7 @@ class PhysicalCenteringTest {
         for ((x, expected) in listOf(40 to CenteringStop.CENTERED, null to CenteringStop.TARGET_LOST)) {
             val frames = Channel<TargetSignal>(1)
             frames.send(frame(1, 2, 3, x))
-            assertEquals(expected, runCenteringLoop(frames, 1, PHYSICAL_CENTERING_POLICY, { 3 }, { _, _, _ -> }) { _, _, _, _ ->
+            assertEquals(expected, runCenteringLoop(frames, 1, PHYSICAL_CENTERING_POLICY.copy(continuous = false), { 3 }, { _, _, _ -> }) { _, _, _, _ ->
                 error("Movement must stay idle")
             })
         }
@@ -114,7 +114,7 @@ class PhysicalCenteringTest {
         val frames = Channel<TargetSignal>(6)
         for (id in 1L..6) frames.send(frame(id, id * 10, id * 10 + 1, x = 80))
         val commands = mutableListOf<Int>()
-        val stop = runCenteringLoop(frames, 1, PHYSICAL_CENTERING_POLICY, { 100 }, { _, _, _ -> }) { step, _, frame, _ ->
+        val stop = runCenteringLoop(frames, 1, PHYSICAL_CENTERING_POLICY.copy(continuous = false), { 100 }, { _, _, _ -> }) { step, _, frame, _ ->
             commands += step
             CenteringStepResult.Completed(frame.dispatchNs + 1)
         }
@@ -158,7 +158,7 @@ class PhysicalCenteringTest {
         val latest = frame(3, 15, 16, x = 20)
         frames.send(latest)
         frames.send(frame(4, 22, 23, x = 50))
-        val result = runCenteringLoop(frames, 10, PHYSICAL_CENTERING_POLICY, { 30 },
+        val result = runCenteringLoop(frames, 10, PHYSICAL_CENTERING_POLICY.copy(continuous = false), { 30 },
             onFrame = { frame, _, _ -> admittedFrom += frame.frameId }) { step, direction, selected, afterNs ->
             assertEquals(1, step)
             assertEquals(10L, afterNs)
@@ -170,6 +170,26 @@ class PhysicalCenteringTest {
         assertEquals(CenteringStop.CENTERED, result)
         assertEquals(listOf(1L, 3L, 4L), admittedFrom)
         assertEquals(listOf(1 to CenteringDirection.LEFT), sent)
+    }
+
+    @Test fun continuousSessionWaitsAtCenterAndDuringLossAndResetsTheStepCount() = runTest {
+        val frames = Channel<TargetSignal>(8)
+        val commands = mutableListOf<Int>()
+        val holds = mutableListOf<CenteringStop>()
+        val result = async {
+            runCenteringLoop(frames, 1, PHYSICAL_CENTERING_POLICY, { 100 }, { _, _, _ -> }, { holds += it }) { step, _, frame, _ ->
+                commands += step
+                CenteringStepResult.Completed(frame.dispatchNs + 1)
+            }
+        }
+        suspend fun send(id: Long, x: Int?) { frames.send(frame(id, id * 10, id * 10 + 1, x)); runCurrent() }
+        send(1, 50); assertEquals(0, commands.size)
+        send(2, 80); assertEquals(listOf(1), commands)
+        send(3, 50); assertEquals(listOf(1), commands)
+        send(4, null); assertEquals(listOf(1), commands)
+        send(5, 20); assertEquals(listOf(1, 1), commands)
+        assertEquals(listOf(CenteringStop.CENTERED, CenteringStop.CENTERED, CenteringStop.TARGET_LOST), holds)
+        result.cancel()
     }
 
     @Test fun acknowledgesOnlyMeasuredMovementInTheRequestedDirectionWithStableYaw() {

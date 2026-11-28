@@ -513,6 +513,51 @@ class DjiAttitudePanelInstrumentedTest {
         expect("Доступ к WeAct не предоставлен", firmware = false)
     }
 
+    @Test fun continuousFollowWithClosedDiagnosticsAndUsbPermission() {
+        val usb = centerUsb(moreReplies = secondStepReplies)
+        val grant = CompletableDeferred<Unit>()
+        val opened = AtomicInteger()
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, {
+                opened.incrementAndGet()
+                notifyUsbPermissionRequest(true)
+                try { grant.await() } finally { notifyUsbPermissionRequest(false) }
+                WeActConnection(usb) { error("Unexpected reconnect") }
+            }, initialSequence = 0x1234)
+            compose.setContent { MaterialTheme { Column {
+                PhysicalCenteringControls(controller, yoloReady = true, model = model)
+                PhysicalCenteringReadings(model)
+            } } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.detail == "Подтвердите доступ к WeAct в Android" }
+            assertEquals(0, usb.writes.size)
+            grant.complete(Unit)
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            fun frame(x: Float?) = publishCenteringFrame(controller, x, SystemClock.elapsedRealtimeNanos())
+            frame(0.5f)
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            assertEquals(setupCommands, usb.writes)
+            frame(0.78f)
+            compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
+            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest, usb.writes)
+            frame(0.5f)
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            assertEquals(0, model.centering.value.completedSteps)
+            frame(null)
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.TARGET_LOST }
+            compose.onNodeWithText("DJI · Поиск цели · 0/5").assertIsDisplayed()
+            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest, usb.writes)
+            frame(0.78f)
+            compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
+            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest + secondStepRequests, usb.writes)
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            usb.assertWrites(request + centerCommand + afterRequest + settledRequest + secondStepRequests)
+            assertEquals(1, opened.get())
+        }
+    }
+
     @Test fun centeringWaitsForSettledYawThenUsesOnlyNewExposures() {
         val usb = centerUsb(moreReplies = secondStepReplies)
         val opened = AtomicInteger()
@@ -536,7 +581,9 @@ class DjiAttitudePanelInstrumentedTest {
             assertEquals(-174.7, checkNotNull(model.centering.value.steps.last().settled), 0.0)
 
             publishCenteringFrame(controller, 0.5f, SystemClock.elapsedRealtimeNanos())
-            expectCenteringStop(model, CenteringStop.CENTERED)
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
             usb.assertWrites(request + centerCommand + afterRequest + settledRequest + secondStepRequests)
             assertEquals(1, opened.get())
             button().assertIsEnabled()
@@ -545,7 +592,9 @@ class DjiAttitudePanelInstrumentedTest {
 
     @Test fun centeringStopsWithoutMovementWhenTheLatestFrameIsCenteredDuringYawRead() {
         withFrameDuringYawRead(latestX = 0.5f) { model, usb, _ ->
-            expectCenteringStop(model, CenteringStop.CENTERED)
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
             assertEquals(0, model.centering.value.completedSteps)
             assertTrue(model.centering.value.steps.isEmpty())
             assertEquals(0.0, checkNotNull(model.centering.value.offsetPercent), 0.01)
@@ -561,7 +610,9 @@ class DjiAttitudePanelInstrumentedTest {
             assertEquals(CenteringDirection.LEFT, step.direction)
             assertEquals(-2.8, checkNotNull(step.command.yawDelta), 0.0)
             publish(0.5f)
-            expectCenteringStop(model, CenteringStop.CENTERED)
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
             usb.assertWrites(request + secondStepRequests.take(3) + leftCommand + secondStepRequests.takeLast(6))
         }
     }
@@ -571,7 +622,9 @@ class DjiAttitudePanelInstrumentedTest {
             compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
             assertEquals(CenteringDirection.RIGHT, model.centering.value.steps.single().direction)
             publish(0.5f)
-            expectCenteringStop(model, CenteringStop.CENTERED)
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
             usb.assertWrites(request + centerCommand + afterRequest + settledRequest)
         }
     }
@@ -653,13 +706,13 @@ class DjiAttitudePanelInstrumentedTest {
         }
     }
 
-    private class CenteringFrame(val x: Float) : AutoCloseable {
+    private class CenteringFrame(val x: Float?) : AutoCloseable {
         override fun close() = Unit
     }
 
     private fun centeringController(nowNs: () -> Long = SystemClock::elapsedRealtimeNanos) = LiveController(object : LiveBackend<CenteringFrame> {
         override fun infer(frame: CenteringFrame, confidence: Float) = LiveInference(
-            listOf(Detection("drone", 0.95f, NormalizedBox(frame.x - 0.05f, 0.4f, frame.x + 0.05f, 0.6f))),
+            frame.x?.let { listOf(Detection("drone", 0.95f, NormalizedBox(it - 0.05f, 0.4f, it + 0.05f, 0.6f))) } ?: emptyList(),
             width = 100, height = 100, inferenceMs = 1.0,
         )
         override fun close() = Unit
@@ -669,7 +722,7 @@ class DjiAttitudePanelInstrumentedTest {
         publishCenteringFrame(this, 0.5f, nowNs())
     }
 
-    private fun publishCenteringFrame(controller: LiveController<CenteringFrame>, x: Float, captureNs: Long) =
+    private fun publishCenteringFrame(controller: LiveController<CenteringFrame>, x: Float?, captureNs: Long) =
         controller.analyze(CenteringFrame(x), stamp = FrameStamp(captureNs, CaptureTimebase.ELAPSED_REALTIME, captureNs))
 
     private fun showCentering(
@@ -689,6 +742,7 @@ class DjiAttitudePanelInstrumentedTest {
             }
         }
         compose.onNodeWithTag("physical-centering-toggle").performClick()
+        compose.waitUntil(8_000) { model.centering.value.ready }
         return model
     }
 
