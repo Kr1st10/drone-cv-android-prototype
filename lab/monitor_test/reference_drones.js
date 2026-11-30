@@ -516,6 +516,8 @@
     let latestTrial = null, panelTimer;
     let trialStartScale = scale, trialScaleSteps = 0;
     let trialTarget = null, trialPhotoRequest = null;
+    let trialWheelDelta = 0, trialWheelAt = -Infinity;
+    const trialWheelThreshold = 40;
     const trialScaleStep = 0.1;
     const savedPosition = saved?.paired_position_css_px;
     let pairedPosition = Array.isArray(savedPosition) && savedPosition.length === 2 && savedPosition.every(Number.isFinite)
@@ -564,7 +566,7 @@
       <p id="referencePositionControls" class="hidden">В полноэкранном режиме перемещайте коптер стрелками на панели или клавиатуре. На клавиатуре Shift ускоряет перемещение, Home возвращает в центр.
         <button type="button" id="referenceCenter">Вернуть в центр</button>
       </p>
-      <p id="referenceTrialScaleHelp" class="hidden">В полноэкранном показе + и − меняют масштаб на ${trialScaleStep.toLocaleString('ru-RU')} процентного пункта. Щелчок открывает управление. Нажмите «Сохранить», когда YOLO увидит коптер.</p>
+      <p id="referenceTrialScaleHelp" class="hidden">В полноэкранном показе прокрутка вверх приближает коптер примерно на 1 м за шаг, вниз — отдаляет. + и − меняют масштаб на ${trialScaleStep.toLocaleString('ru-RU')} процентного пункта. Щелчок открывает управление. Нажмите «Сохранить», когда YOLO увидит коптер.</p>
       <p id="referenceBackgroundNote"></p>
       <p id="referenceForestCredit" class="hidden">Фото
         <a href="https://commons.wikimedia.org/wiki/File:40_лет_Победы.jpg" target="_blank" rel="noopener">Yan.gorev</a> ·
@@ -874,6 +876,7 @@
     }
     function beginSettling(phase) {
       trialPhotoRequest = null;
+      trialWheelDelta = 0;
       showScalePanel(false);
       trialPhase = phase; settleStarted = stableSince = performance.now(); lastLayout = '';
       if (settleFrame != null) cancelAnimationFrame(settleFrame);
@@ -1047,7 +1050,13 @@
       const nextStep = trialScaleSteps + direction;
       const requestedScale = trialStartScale + nextStep * trialScaleStep;
       const nextScale = Math.min(1000, Math.max(0.01, requestedScale));
-      if (Math.abs(nextScale - requestedScale) > 1e-10) {
+      const state = applyTrialScale(Math.abs(nextScale - requestedScale) <= 1e-10 ? nextScale : null);
+      if (!state) return;
+      trialScaleSteps = nextStep;
+      capturePilotConditions(state);
+    }
+    function applyTrialScale(nextScale) {
+      if (!positive(nextScale) || nextScale < 0.01 || nextScale > 1000) {
         scaleStatus.textContent = 'Достигнут предел масштаба.';
         showScalePanel(true);
         return;
@@ -1059,8 +1068,7 @@
       }
       scaleStatus.textContent = '';
       if (!scalePanel.hidden) showScalePanel(true);
-      trialScaleSteps = nextStep;
-      capturePilotConditions(setScale(nextScale));
+      return setScale(nextScale);
     }
     function fitsTrialScale(p, nextScale) {
       // Probe the CSS width before publishing a new frame or triggering the clipping guard.
@@ -1122,9 +1130,7 @@
       if (trialPhase !== 'active') return;
       // Keep the series distance if the scale controls returned to their starting point.
       // Reusing every frame's rounded CSS measurement would accumulate error at each switch.
-      const sameSetup = trialTarget && trialTarget.screenDistanceCm === state.screen_distance_cm &&
-        trialTarget.mmPerCssPx === state.mm_per_css_px;
-      const target = trialScaleSteps === 0 && sameSetup ? trialTarget.range : state.equivalent_distance_m;
+      const target = currentSeriesRange(state);
       const nextScale = scaleForDistance(p, target, state.mm_per_css_px);
       if (!error && (!positive(nextScale) || nextScale < 0.01 || nextScale > 1000)) error = 'Дальность недоступна для этого ракурса.';
       if (!error && !fitsTrialScale(p, nextScale)) error = 'Кадр не помещается при текущей дальности и позиции.';
@@ -1145,8 +1151,37 @@
       if (!scalePanel.hidden) showScalePanel(true);
       const nextState = setScale(nextScale);
       resetTrialScale(seriesTarget(target, nextState));
+      trialWheelDelta = 0;
       capturePilotConditions(nextState);
     }
+    function currentSeriesRange(state) {
+      const sameSetup = trialTarget && trialTarget.screenDistanceCm === state.screen_distance_cm &&
+        trialTarget.mmPerCssPx === state.mm_per_css_px;
+      return trialScaleSteps === 0 && sameSetup ? trialTarget.range : state.equivalent_distance_m;
+    }
+    viewport.addEventListener('wheel', e => {
+      if (trialPhase !== 'active' || document.fullscreenElement !== viewport || !photo.variants ||
+          trialPhotoRequest || e.ctrlKey || e.metaKey) return;
+      if (scalePanel.contains(e.target) && scalePanel.scrollHeight > scalePanel.clientHeight) return;
+      const mode = e.deltaMode;
+      const delta = e.deltaY;
+      if (!delta || Math.abs(delta) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      const direction = Math.sign(delta);
+      if (e.timeStamp - trialWheelAt > 180 || direction !== Math.sign(trialWheelDelta)) trialWheelDelta = 0;
+      trialWheelAt = e.timeStamp;
+      // Small pixel deltas from a trackpad accumulate. A large wheel event counts as one step.
+      trialWheelDelta += mode === 0 ? delta : direction * trialWheelThreshold;
+      if (Math.abs(trialWheelDelta) < trialWheelThreshold) return;
+      trialWheelDelta = 0;
+      const state = update();
+      if (trialPhase !== 'active' || !positive(state.equivalent_distance_m)) return;
+      const target = currentSeriesRange(state) + direction;
+      const nextState = applyTrialScale(positive(target) ? scaleForDistance(photo, target, state.mm_per_css_px) : null);
+      if (!nextState) return;
+      resetTrialScale(seriesTarget(target, nextState));
+      capturePilotConditions(nextState);
+    }, { passive: false });
     viewport.addEventListener('click', e => {
       if (trialPhase === 'active' && document.fullscreenElement === viewport && photo.variants && !scalePanel.contains(e.target)) {
         showScalePanel(scalePanel.hidden);

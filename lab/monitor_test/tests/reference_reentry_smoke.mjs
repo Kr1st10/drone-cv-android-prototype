@@ -150,6 +150,44 @@ try {
   await move(-1, 11);
   assert.ok(Math.abs((await measure()).range - manual.range) < 0.1);
   await leave();
+
+  await page.selectOption('#referencePhotoSelect', 'cabinet_img_2751_archive_v4');
+  await page.selectOption('#referenceVariant', 'original');
+  await page.selectOption('#referenceBackground', 'neutral');
+  await page.waitForFunction(() => referenceTab.snapshot().load_state === 'ready');
+  await target(100);
+  await enter();
+  const wheelStart = await measure();
+  await page.mouse.move(20, 20);
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction(scale => referenceTab.snapshot().scale_percent > scale, wheelStart.scale);
+  const nearer = await measure();
+  assert.ok(Math.abs(nearer.range - 99) < 0.1);
+  assert.deepEqual([nearer.x, nearer.y, nearer.calibration], [wheelStart.x, wheelStart.y, wheelStart.calibration]);
+  await saveExpected(nearer);
+  await leave();
+  await enter();
+  await move(1, 2);
+  assert.ok(Math.abs((await measure()).range - 99) < 0.1);
+  await move(-1, 1);
+  const wheelReturned = await measure();
+  const trackpad = async deltas => viewport.evaluate((element, values) => {
+    for (const init of values) element.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
+  }, deltas);
+  await trackpad([{ deltaX: 80, deltaY: 4 }, { deltaY: 120, ctrlKey: true }, { deltaY: 10 }, { deltaY: 10 }]);
+  assert.deepEqual(await measure(), wheelReturned);
+  await trackpad([{ deltaY: 10 }, { deltaY: 10 }, { deltaY: 10 }]);
+  assert.deepEqual(await measure(), wheelStart);
+
+  for (let i = 0; i < 22; i++) await page.keyboard.press('Shift+ArrowRight');
+  const edge = await measure();
+  await trackpad([{ deltaY: -3, deltaMode: 1 }]);
+  assert.deepEqual(await measure(), edge);
+  assert.match(await page.textContent('#referenceTrialScaleStatus'), /не помещается/);
+  await leave();
+  const previewScale = await page.evaluate(() => referenceTab.snapshot().scale_percent);
+  await trackpad([{ deltaY: -120 }]);
+  assert.equal(await page.evaluate(() => referenceTab.snapshot().scale_percent), previewScale);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
