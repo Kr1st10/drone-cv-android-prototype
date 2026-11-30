@@ -208,6 +208,8 @@ try {
     }
   }
   await selector.selectOption(forest);
+  await page.fill('#referenceTarget', '100');
+  await page.click('#referenceApplyTarget');
   assert.equal(await savedTrials.isHidden(), true);
   await page.click('#referenceTrial');
   await page.waitForFunction(() => referenceTab.snapshot().trial_phase === 'active');
@@ -261,7 +263,7 @@ try {
   const firstSavedForest = await savePoint();
   await page.keyboard.press('+');
   const larger = await snap();
-  assert.equal(larger.scale_percent, moved.scale_percent + 0.1);
+  assert.ok(Math.abs(larger.equivalent_distance_m - 99) < 0.1);
   await checkPanelDistance(larger);
   assert.ok(larger.review_segment_display_mm > moved.review_segment_display_mm);
   assert.ok(larger.equivalent_distance_m < moved.equivalent_distance_m);
@@ -290,7 +292,7 @@ try {
   await togglePanel();
   await page.click('#referenceTrialSmaller');
   const smaller = await snap();
-  assert.equal(smaller.scale_percent, larger.scale_percent - 0.1);
+  assert.equal(smaller.scale_percent, moved.scale_percent);
   await checkPanelDistance(smaller);
   assert.equal(smaller.review_segment_display_mm, moved.review_segment_display_mm);
   await page.click('#referenceTrialLarger');
@@ -410,7 +412,7 @@ try {
       await page.keyboard.press('+');
       const adjusted = await renderedSegment();
       const state = await snap();
-      assert.equal(adjusted.scale, initial.scale + count / 10);
+      assert.ok(Math.abs(state.equivalent_distance_m - (100 - count)) < 0.1);
       assert.equal(adjusted.calibration, initial.calibration);
       assert.ok(Math.abs(adjusted.mm - initial.mm * (adjusted.scale / initial.scale)) < 0.01);
       assert.ok(Math.abs(state.equivalent_distance_m - 325 * 4.34 / adjusted.mm) < 0.001);
@@ -427,17 +429,21 @@ try {
     await checkSummary({ ...(await snap()), review_segment_display_mm: initial.mm });
     assert.deepEqual(await renderedSegment(), initial);
   }
-  await page.fill('#referenceScaleNumber', '0.11');
+  await page.fill('#distance', '20');
+  await page.fill('#referenceTarget', '1');
+  await page.click('#referenceApplyTarget');
   await page.click('#referenceTrial');
   await page.waitForFunction(() => referenceTab.snapshot().trial_phase === 'active');
-  await page.keyboard.press('-');
-  assert.ok(Math.abs((await snap()).scale_percent - 0.01) < 1e-10);
-  await page.keyboard.press('-');
-  await panel.waitFor({ state: 'visible' });
-  assert.match(await page.textContent('#referenceTrialScaleStatus'), /предел масштаба/);
-  assert.ok(Math.abs((await snap()).scale_percent - 0.01) < 1e-10);
+  const nearest = await snap();
+  assert.ok(Math.abs(nearest.equivalent_distance_m - 1) < 0.01);
   await page.keyboard.press('+');
-  assert.equal((await snap()).scale_percent, 0.11);
+  await panel.waitFor({ state: 'visible' });
+  assert.match(await page.textContent('#referenceTrialScaleStatus'), /больше 0 м/);
+  assert.deepEqual(await snap(), nearest);
+  await page.keyboard.press('-');
+  assert.ok(Math.abs((await snap()).equivalent_distance_m - 2) < 0.01);
+  await page.keyboard.press('+');
+  assert.deepEqual(await snap(), nearest);
   await page.click('#referenceTrialDone');
   await page.waitForFunction(() => referenceTab.snapshot().trial_phase === 'idle');
   await page.reload();

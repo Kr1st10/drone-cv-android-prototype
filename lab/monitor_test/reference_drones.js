@@ -514,11 +514,9 @@
     let camera = saved?.camera === '1' ? '1' : '5';
     let variant = saved?.variant === 'clean' ? 'clean' : 'original';
     let latestTrial = null, panelTimer;
-    let trialStartScale = scale, trialScaleSteps = 0;
     let trialTarget = null, trialPhotoRequest = null;
     let trialWheelDelta = 0, trialWheelAt = -Infinity;
     const trialWheelThreshold = 40;
-    const trialScaleStep = 0.1;
     const savedPosition = saved?.paired_position_css_px;
     let pairedPosition = Array.isArray(savedPosition) && savedPosition.length === 2 && savedPosition.every(Number.isFinite)
       ? savedPosition : [0, 0];
@@ -566,7 +564,7 @@
       <p id="referencePositionControls" class="hidden">В полноэкранном режиме перемещайте коптер стрелками на панели или клавиатуре. На клавиатуре Shift ускоряет перемещение, Home возвращает в центр.
         <button type="button" id="referenceCenter">Вернуть в центр</button>
       </p>
-      <p id="referenceTrialScaleHelp" class="hidden">В полноэкранном показе прокрутка вверх приближает коптер примерно на 1 м за шаг, вниз — отдаляет. + и − меняют масштаб на ${trialScaleStep.toLocaleString('ru-RU')} процентного пункта. Щелчок открывает управление. Нажмите «Сохранить», когда YOLO увидит коптер.</p>
+      <p id="referenceTrialScaleHelp" class="hidden">В полноэкранном показе «+» и прокрутка вверх приближают коптер примерно на 1 м за шаг. «−» и прокрутка вниз отдаляют. Щелчок открывает управление. Нажмите «Сохранить», когда YOLO увидит коптер.</p>
       <p id="referenceBackgroundNote"></p>
       <p id="referenceForestCredit" class="hidden">Фото
         <a href="https://commons.wikimedia.org/wiki/File:40_лет_Победы.jpg" target="_blank" rel="noopener">Yan.gorev</a> ·
@@ -646,7 +644,7 @@
     }
     function choosePhoto() {
       const p = selected.photos.find(p => p.id === photoSelect.value) || selected.photos[0];
-      if (p !== photo) resetTrialScale();
+      if (p !== photo) trialTarget = null;
       photo = p;
       const generation = ++loadGeneration;
       if (!p.variants?.[variant]) variant = 'original';
@@ -826,18 +824,13 @@
         camera_label: camera + '×', background: displayedBackground, range_mode: activeMode, geometry_status: m.geometry_status ?? null, assumed_extent_mm: m.assumed_extent_mm ?? null, assumption: m.assumption ?? null,
         display_width_cm: m.display_width_cm, display_axis_cm: m.display_axis_cm, equivalent_distance_m: m.equivalent_distance_m, calibration_id: cal?.id ?? null };
     }
-    function resetTrialScale(target = null) {
-      trialTarget = target;
-      trialStartScale = scale;
-      trialScaleSteps = 0;
-    }
     function setScale(value, manual = false) {
       const n = Number(value);
       if (!positive(n) || n < 0.01 || n > 1000) { $('referenceScaleNumber').setCustomValidity('Введите масштаб от 0,01 до 1000 %.'); update(); return; }
       const changed = scale !== n;
       $('referenceScaleNumber').setCustomValidity('');
       scale = n;
-      if (manual && changed) resetTrialScale();
+      if (manual && changed) trialTarget = null;
       persist();
       return update();
     }
@@ -990,7 +983,7 @@
             setScale(previous);
             targetError = 'Требуемый объект не помещается на экране в полноэкранном режиме. Увеличьте заданную дальность или уменьшите масштаб.';
           } else {
-            resetTrialScale(seriesTarget(target, actual));
+            trialTarget = seriesTarget(target, actual);
             targetError = 'Масштаб рассчитан. Фактическая дальность показана ниже с учётом CSS-размера; предварительные размеры остаются оценкой. Вместимость окончательно проверяется при входе в полноэкранный режим.';
           }
         }
@@ -1006,7 +999,7 @@
       if (!state.fullscreen_fits) { targetError = 'Объект не помещается на экране в полноэкранном режиме. Уменьшите масштаб.'; update(); return; }
       if (!viewport.requestFullscreen) { targetError = 'Браузер не поддерживает полноэкранный режим. Измерения сохранены.'; update(); return; }
       latestTrial = null;
-      // The series target and uncommitted scale steps survive fullscreen transitions.
+      // The series target survives fullscreen transitions.
       // The exemption starts before requestFullscreen: resize may precede fullscreenchange/promise resolution.
       beginSettling('entering');
       try { await viewport.requestFullscreen(); }
@@ -1045,17 +1038,18 @@
       // The new link describes this placement. Previously opened links retain their original conditions.
       capturePilotConditions(update());
     }
-    function stepTrialScale(direction) {
-      if (trialPhase !== 'active' || document.fullscreenElement !== viewport || !photo.variants) return;
-      const nextStep = trialScaleSteps + direction;
-      const requestedScale = trialStartScale + nextStep * trialScaleStep;
-      const nextScale = Math.min(1000, Math.max(0.01, requestedScale));
-      const state = applyTrialScale(Math.abs(nextScale - requestedScale) <= 1e-10 ? nextScale : null);
-      if (!state) return;
-      trialScaleSteps = nextStep;
-      capturePilotConditions(state);
-    }
-    function applyTrialScale(nextScale) {
+    function stepTrialDistance(direction) {
+      if (trialPhase !== 'active' || document.fullscreenElement !== viewport || !photo.variants || trialPhotoRequest) return;
+      trialWheelDelta = 0;
+      const state = update();
+      if (trialPhase !== 'active' || !positive(state.equivalent_distance_m)) return;
+      const target = currentSeriesRange(state) + direction;
+      if (!positive(target)) {
+        scaleStatus.textContent = 'Дальность должна быть больше 0 м.';
+        showScalePanel(true);
+        return;
+      }
+      const nextScale = scaleForDistance(photo, target, state.mm_per_css_px);
       if (!positive(nextScale) || nextScale < 0.01 || nextScale > 1000) {
         scaleStatus.textContent = 'Достигнут предел масштаба.';
         showScalePanel(true);
@@ -1068,7 +1062,9 @@
       }
       scaleStatus.textContent = '';
       if (!scalePanel.hidden) showScalePanel(true);
-      return setScale(nextScale);
+      const nextState = setScale(nextScale);
+      trialTarget = seriesTarget(target, nextState);
+      capturePilotConditions(nextState);
     }
     function fitsTrialScale(p, nextScale) {
       // Probe the CSS width before publishing a new frame or triggering the clipping guard.
@@ -1128,8 +1124,6 @@
       trialPhotoRequest = null;
       const state = update();
       if (trialPhase !== 'active') return;
-      // Keep the series distance if the scale controls returned to their starting point.
-      // Reusing every frame's rounded CSS measurement would accumulate error at each switch.
       const target = currentSeriesRange(state);
       const nextScale = scaleForDistance(p, target, state.mm_per_css_px);
       if (!error && (!positive(nextScale) || nextScale < 0.01 || nextScale > 1000)) error = 'Дальность недоступна для этого ракурса.';
@@ -1150,14 +1144,15 @@
       scaleStatus.textContent = '';
       if (!scalePanel.hidden) showScalePanel(true);
       const nextState = setScale(nextScale);
-      resetTrialScale(seriesTarget(target, nextState));
+      trialTarget = seriesTarget(target, nextState);
       trialWheelDelta = 0;
       capturePilotConditions(nextState);
     }
     function currentSeriesRange(state) {
       const sameSetup = trialTarget && trialTarget.screenDistanceCm === state.screen_distance_cm &&
         trialTarget.mmPerCssPx === state.mm_per_css_px;
-      return trialScaleSteps === 0 && sameSetup ? trialTarget.range : state.equivalent_distance_m;
+      // Reusing a rounded CSS measurement would accumulate error at each step or photo switch.
+      return sameSetup ? trialTarget.range : state.equivalent_distance_m;
     }
     viewport.addEventListener('wheel', e => {
       if (trialPhase !== 'active' || document.fullscreenElement !== viewport || !photo.variants ||
@@ -1173,22 +1168,15 @@
       // Small pixel deltas from a trackpad accumulate. A large wheel event counts as one step.
       trialWheelDelta += mode === 0 ? delta : direction * trialWheelThreshold;
       if (Math.abs(trialWheelDelta) < trialWheelThreshold) return;
-      trialWheelDelta = 0;
-      const state = update();
-      if (trialPhase !== 'active' || !positive(state.equivalent_distance_m)) return;
-      const target = currentSeriesRange(state) + direction;
-      const nextState = applyTrialScale(positive(target) ? scaleForDistance(photo, target, state.mm_per_css_px) : null);
-      if (!nextState) return;
-      resetTrialScale(seriesTarget(target, nextState));
-      capturePilotConditions(nextState);
+      stepTrialDistance(direction);
     }, { passive: false });
     viewport.addEventListener('click', e => {
       if (trialPhase === 'active' && document.fullscreenElement === viewport && photo.variants && !scalePanel.contains(e.target)) {
         showScalePanel(scalePanel.hidden);
       }
     });
-    $('referenceTrialSmaller').onclick = () => stepTrialScale(-1);
-    $('referenceTrialLarger').onclick = () => stepTrialScale(1);
+    $('referenceTrialSmaller').onclick = () => stepTrialDistance(1);
+    $('referenceTrialLarger').onclick = () => stepTrialDistance(-1);
     $('referenceTrialPrevious').onclick = () => stepTrialPhoto(-1);
     $('referenceTrialNext').onclick = () => stepTrialPhoto(1);
     $('referenceTrialSave').onclick = () => {
@@ -1228,7 +1216,7 @@
             nudgeTrial(e.key, e.shiftKey);
           } else if (!e.ctrlKey && !e.metaKey && !e.altKey && ['+', '=', '-', '−'].includes(e.key)) {
             e.preventDefault();
-            stepTrialScale(e.key === '+' || e.key === '=' ? 1 : -1);
+            stepTrialDistance(e.key === '+' || e.key === '=' ? -1 : 1);
           } else if (e.key === 'Home') {
             e.preventDefault();
             centerTrial();

@@ -63,7 +63,8 @@ try {
     });
     const p = photos[state.source_photo_id];
     const ab = Math.hypot(p.dx * width / p.width, p.dy * height / p.height) * (100 / ruler);
-    const range = p.projection * state.screen_distance_cm / 100 / ab;
+    assert.equal(state.screen_distance_cm, 434);
+    const range = p.projection * 4.34 / ab;
     const labelExpected = `≈ ${range.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} м`;
     assert.equal(label, labelExpected);
     precision(state.review_segment_display_mm, ab);
@@ -106,6 +107,7 @@ try {
   const base = await measure();
   await press('#referenceTrialLarger');
   const zoomed = await measure();
+  assert.ok(Math.abs(zoomed.range - 299) < 0.25);
   assert.ok(zoomed.range < base.range);
   await leave();
   await enter();
@@ -115,16 +117,18 @@ try {
 
   await press('#referenceTrialSmaller');
   const smaller = await measure();
+  assert.ok(Math.abs(smaller.range - 301) < 0.25);
   assert.ok(smaller.range > base.range);
   await leave(true);
   await enter();
   await move(-1, 1);
   const changed = await measure();
   assert.ok(Math.abs(changed.range - smaller.range) < 0.25);
-  assert.ok(changed.range > initial.range + 1);
+  assert.ok(Math.abs(changed.range - 301) < 0.25);
 
   await press('#referenceTrialLarger');
   const larger = await measure();
+  assert.deepEqual(larger, initial);
   await leave();
   await enter();
   await move(1, 2);
@@ -142,6 +146,11 @@ try {
     assert.deepEqual([current.x, current.y], [initial.x, initial.y]);
     assert.equal(current.calibration, initial.calibration);
     assert.ok(Math.abs(current.range - 127) < 0.1);
+    await press('#referenceTrialLarger');
+    const closer = await measure();
+    assert.ok(Math.abs(closer.range - 126) < 0.1);
+    await press('#referenceTrialSmaller');
+    assert.deepEqual(await measure(), current);
   }
   await leave();
   await page.fill('#referenceScaleNumber', '10');
@@ -158,10 +167,26 @@ try {
   await target(100);
   await enter();
   const wheelStart = await measure();
+  await press('#referenceTrialLarger');
+  const buttonStep = await measure();
+  await saveExpected(buttonStep);
+  await press('#referenceTrialSmaller');
+  assert.deepEqual(await measure(), wheelStart);
+  await panel.evaluate(element => {
+    const closer = element.querySelector('#referenceTrialLarger');
+    const farther = element.querySelector('#referenceTrialSmaller');
+    for (let i = 0; i < 30; i++) {
+      closer.click();
+      farther.click();
+    }
+  });
+  assert.deepEqual(await measure(), wheelStart);
+  console.log(`Buttons: ${wheelStart.range.toFixed(6)} → ${buttonStep.range.toFixed(6)} → ${wheelStart.range.toFixed(6)} m; 30 round trips without drift`);
   await page.mouse.move(20, 20);
   await page.mouse.wheel(0, -120);
   await page.waitForFunction(scale => referenceTab.snapshot().scale_percent > scale, wheelStart.scale);
   const nearer = await measure();
+  assert.deepEqual(nearer, buttonStep);
   assert.ok(Math.abs(nearer.range - 99) < 0.1);
   assert.deepEqual([nearer.x, nearer.y, nearer.calibration], [wheelStart.x, wheelStart.y, wheelStart.calibration]);
   await saveExpected(nearer);
