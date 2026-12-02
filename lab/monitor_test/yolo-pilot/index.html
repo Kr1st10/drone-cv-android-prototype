@@ -40,6 +40,7 @@
       <input type="file" id="reports" accept=".zip,.json,.ndjson,application/zip,application/json,application/x-ndjson" multiple>
     </label>
     <p>Выберите ZIP из архива Android или несколько файлов JSON и NDJSON.</p>
+    <p id="capturedStimulus" hidden></p>
     <p id="status" role="status"></p>
     <ul id="errors" aria-live="polite" hidden></ul>
     <section id="result" hidden>
@@ -60,7 +61,6 @@
       <form id="conditions">
         <fieldset>
           <legend>Условия выбранного прогона</legend>
-          <p id="capturedStimulus" hidden></p>
           <div class="fields">
             <label>Начало от старта записи, с <input type="number" name="start" min="0" step="any" value="0"></label>
             <label>Эталон / фотография <input name="reference"></label>

@@ -55,7 +55,7 @@ function readCapturedStimulus(json) {
   } catch {
     document.querySelector('#capturedStimulus').hidden = false;
     document.querySelector('#capturedStimulus').textContent = 'Условия показа в ссылке повреждены. Откройте пилот из стенда повторно.';
-    form.querySelector('button[type="submit"]').disabled = true;
+    fileInput.disabled = true;
     return null;
   }
 }
