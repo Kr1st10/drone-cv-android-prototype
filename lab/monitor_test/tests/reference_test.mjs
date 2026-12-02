@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 const ctx = vm.createContext({});
+vm.runInContext(fs.readFileSync(new URL('../pilot-comparison.js', import.meta.url), 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(new URL('../reference_drones.js', import.meta.url), 'utf8'), ctx);
 const { profiles, measure, estimate, reviewSegmentLength } = ctx.DroneReferences;
 const html = fs.readFileSync(new URL('../gallery.html', import.meta.url), 'utf8');

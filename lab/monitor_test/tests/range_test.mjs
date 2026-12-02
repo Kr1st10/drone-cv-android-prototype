@@ -13,6 +13,7 @@ function definition(name) {
 }
 const ctx = vm.createContext({ R: [], RUNS: [], SAMPLE: null, T: null, S: null,
   window: {}, SCREEN_CAL: null, BOUNDS: {}, EXPERIMENTS: [], LOCAL_IMAGES: {}, REFERENCE_IMAGE: null, DEVICE_PROFILE: null, CAMERA_CAL: null, GALLERY_STATE: null, FORMAT: 'dronecv66-session-2' });
+vm.runInContext(fs.readFileSync(new URL('../pilot-comparison.js', import.meta.url), 'utf8'), ctx);
 vm.runInContext(script.match(/const DRONE_CATS = .*?;/)[0] + '\n' +
   script.match(/const COLS = \[[\s\S]*?\];/)[0] + '\n' +
   ['positive', 'equivalentDistance', 'physicalScale', 'validBounds', 'physicalWidth', 'normalizeRecord', 'sizeSummary', 'median', 'repeatSummary', 'csv', 'sessionJson'].map(definition).join('\n'), ctx);
