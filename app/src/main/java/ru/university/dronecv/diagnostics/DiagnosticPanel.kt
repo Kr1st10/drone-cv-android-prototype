@@ -21,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ru.university.dronecv.journals.JournalTitleDialog
 import java.util.Locale
 import ru.university.dronecv.BuildConfig
 import ru.university.dronecv.R
@@ -80,6 +81,7 @@ internal fun DiagnosticReadings(model: DiagnosticViewModel, warmupFrames: Long) 
         }
         ui.ort?.let { Text("ORT: среднее ${fmt(it.mean)}, медиана ${fmt(it.median)} мс", style = MaterialTheme.typography.bodySmall) }
     }
+    if (ui.namingJournalId != null) JournalTitleDialog(onDismiss = { model.finishNaming() }, onSave = model::finishNaming)
     if (ui.starting) Text("Подготовка записи…", style = MaterialTheme.typography.bodySmall)
     ui.recordingIssue?.let { Text("Запись неполна: $it", style = MaterialTheme.typography.bodySmall) }
     ui.exportStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

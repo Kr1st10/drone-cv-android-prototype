@@ -77,6 +77,7 @@ internal fun LiveCameraContent(
     recoverableIssue: String?,
     onCameraError: (Throwable) -> Unit,
     onCameraIssue: (Int?) -> Unit,
+    onOpenJournals: () -> Unit,
 ) {
     val state by controller.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val observation = state.tracking
@@ -109,7 +110,7 @@ internal fun LiveCameraContent(
         }
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             LiveControls(state, running, confidence, onRunningChange, onConfidenceChange,
-                recoverableIssue, diagnostics, motionModel, threadState, controller::requestThreads, probe, controller, oneTurn, modifier, sectionState, expandedState)
+                recoverableIssue, diagnostics, motionModel, threadState, controller::requestThreads, probe, controller, oneTurn, modifier, sectionState, expandedState, onOpenJournals)
         }
         if (landscape) {
             Row(Modifier.fillMaxSize()) {
@@ -156,6 +157,7 @@ internal fun LiveControls(
     modifier: Modifier,
     sectionState: MutableState<CameraSection?> = remember { mutableStateOf(null) },
     expandedState: MutableState<Boolean> = remember { mutableStateOf(false) },
+    onOpenJournals: () -> Unit = {},
 ) {
     val section by sectionState
     val panelExpanded by expandedState
@@ -239,7 +241,7 @@ internal fun LiveControls(
                     LiveReadings(state, running, issue, motionUi.mode == "yolo", true,
                         controller, diagnostics, probe, Modifier, scrollable = false)
                     CameraDiagnostics(state, running, confidence, diagnostics, motionModel,
-                        threadState, probe, controller, oneTurn, ::changeCamera)
+                        threadState, probe, controller, oneTurn, ::changeCamera, onOpenJournals)
                 }
             }
             null -> LiveReadings(state, running, issue, motionUi.mode == "yolo", false,
@@ -309,6 +311,7 @@ private fun CameraDiagnostics(
     controller: LiveController<CameraFrameSnapshot>,
     oneTurn: OneTurnViewModel,
     onCameraChange: (Float, String?) -> Unit,
+    onOpenJournals: () -> Unit,
 ) {
     val turnState by oneTurn.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val motion = motionModel.journal
@@ -325,6 +328,7 @@ private fun CameraDiagnostics(
     motionUi.issue?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     if (motionStarting) Text("Подготовка записи…", style = MaterialTheme.typography.bodySmall)
     motionStartIssue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Button(onClick = onOpenJournals, modifier = Modifier.fillMaxWidth().testTag("open-journals")) { Text("Открыть журналы") }
     DiagnosticPanel(diagnostics, running && state.phase == LivePhase.RUNNING && !threadState.switching,
         dryRunAvailable = motionUi.mode == "yolo_lk", controller = controller,
         stopAllowed = turnState.phase != OneTurnPhase.SENDING) { dryRun ->
@@ -382,7 +386,7 @@ private fun LiveReadings(
         }, color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.bodyMedium)
         if (showDetails) {
-            LiveStatistics(state, controller, probe)
+            LiveStatistics(state, controller, probe, yoloOnly)
             DiagnosticReadings(diagnostics, state.completedFrames)
             Text(PackagedBuild.identity.label(), style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("build-identity"))
@@ -391,7 +395,7 @@ private fun LiveReadings(
 }
 
 @Composable
-private fun LiveStatistics(state: LiveState, controller: LiveController<*>, probe: CameraProbeState) {
+private fun LiveStatistics(state: LiveState, controller: LiveController<*>, probe: CameraProbeState, yoloOnly: Boolean) {
     val input by controller.input.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val fps = state.fps?.let { format(it) } ?: "—"
     val inference = state.result?.inferenceMs?.let { format(it) } ?: "—"
@@ -402,7 +406,7 @@ private fun LiveStatistics(state: LiveState, controller: LiveController<*>, prob
     Text("Вход: ${input.fps?.let(::format) ?: "—"} FPS · кадров: ${input.received}\n" +
         "Заменено: ${input.superseded} · без буфера: ${input.noBuffer}",
         style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("camera-input-stats"))
-    state.result?.let {
+    if (!yoloOnly) state.result?.let {
         Text("Последний YOLO: ${it.detections.size} кандидатов · ${it.width}×${it.height}", style = MaterialTheme.typography.bodySmall)
     }
     state.tracking?.let { signal ->

@@ -59,6 +59,7 @@ fun CameraScreen(
     confidence: Float,
     initialThreads: Int,
     onThreadsChanged: (Int) -> Unit,
+    onOpenJournals: () -> Unit,
     onConfidenceChange: (Float) -> Unit,
 ) {
     val context = LocalContext.current
@@ -168,6 +169,7 @@ fun CameraScreen(
                     recoverableIssue = recoverableIssue?.let { recoverableIssueText(it) },
                     onCameraError = { controller.configure(false, confidence, "camera_error"); diagnostics.stop(true, "Camera error: ${it.message}"); cameraError = it },
                     onCameraIssue = { recoverableIssue = it },
+                    onOpenJournals = onOpenJournals,
                 )
             }
         }
