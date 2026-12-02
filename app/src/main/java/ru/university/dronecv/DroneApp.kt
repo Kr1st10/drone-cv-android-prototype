@@ -1,5 +1,7 @@
 package ru.university.dronecv
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -42,6 +44,8 @@ fun DroneApp() {
         if (mode == 3 && next != 3) benchmark?.releaseHtp()
         mode = next
     }
+    val saveJournal = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson"), archive::export)
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"), archive::export)
     Scaffold(topBar = {
         Column(Modifier.statusBarsPadding()) {
             Text(stringResource(R.string.app_name), Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -65,7 +69,9 @@ fun DroneApp() {
                 1 -> CameraScreen(cameraConfidence, cameraThreads, { cameraThreads = it },
                     onOpenJournals = { mode = 2 }) { cameraConfidence = it }
                 3 -> benchmark?.let { QnnBenchmarkScreen(it) }
-                else -> JournalArchiveScreen(archive)
+                else -> JournalArchiveScreen(archive) { filename, zipped ->
+                    if (zipped) saveZip.launch(filename) else saveJournal.launch(filename)
+                }
             }
         }
     }
