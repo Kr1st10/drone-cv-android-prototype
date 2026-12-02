@@ -232,7 +232,7 @@ internal fun LiveControls(
                 ) {
                     CameraSettings(running, confidence, onConfidenceChange, threadState, onThreadsChange,
                         diagnosticUi.recording, motionUi.mode, motionUi.recording,
-                        onModeChange = { mode -> if (controller.setTrackingEnabled(mode == "yolo_lk")) { pilot?.select(if (mode == "yolo") BenchmarkProvider.CPU else null); motion.mode(mode) } },
+                        onModeChange = { mode -> if (controller.setTrackingEnabled(mode == "yolo_lk")) { pilot?.select(if (mode == "yolo" || BuildConfig.QNN_CAMERA_LK) BenchmarkProvider.CPU else null); motion.mode(mode) } },
                         probe = probe, onCameraChange = ::changeCamera, pilot = pilot, state = state)
                 }
             }
@@ -279,7 +279,7 @@ private fun CameraSettings(
                 modifier = Modifier.weight(1f)) { Text(label) }
         }
     }
-    if (pilot != null && currentMode == "yolo") {
+    if (pilot != null && (currentMode == "yolo" || BuildConfig.QNN_CAMERA_LK)) {
         val provider by pilot.selection.collectAsStateWithLifecycle()
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             BenchmarkProvider.entries.forEach { option ->
@@ -288,7 +288,7 @@ private fun CameraSettings(
                     modifier = Modifier.weight(1f).testTag("live-backend-${option.name.lowercase()}")) { Text(option.title) }
             }
         }
-        Text("Бэкенд A: ${provider?.title ?: "CPU"}" + if (state.htpProfileNodeEvents != null) " · HTP подтверждён" else "",
+        Text("Бэкенд ${if (currentMode == "yolo") "A" else "B"}: ${provider?.title ?: "CPU"}" + if (state.htpProfileNodeEvents != null) " · HTP подтверждён" else "",
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("live-backend-status"))
     }
     Text("Порог уверенности: ${(confidence * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
