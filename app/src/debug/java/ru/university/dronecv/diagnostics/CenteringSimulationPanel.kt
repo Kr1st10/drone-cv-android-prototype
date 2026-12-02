@@ -3,7 +3,6 @@ package ru.university.dronecv.diagnostics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -35,17 +34,6 @@ internal fun CenteringSimulationPanel(
         onPauseOrDispose { model.stop() }
     }
 
-    Text("Симуляция DJI", style = MaterialTheme.typography.titleSmall)
-    Button(
-        onClick = { model.start(controller) },
-        enabled = yoloReady && !ui.running,
-        modifier = Modifier.fillMaxWidth().testTag("centering-simulation-start"),
-    ) { Text("Автоцентрирование") }
-
-    if (!yoloReady && !ui.running) {
-        Text("Запустите детекцию в режиме A: YOLO и дождитесь кадра.",
-            style = MaterialTheme.typography.bodySmall)
-    }
     if (ui.running) {
         OutlinedButton(
             onClick = model::stop,

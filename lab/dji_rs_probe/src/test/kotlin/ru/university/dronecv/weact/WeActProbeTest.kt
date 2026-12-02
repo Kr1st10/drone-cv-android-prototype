@@ -98,7 +98,7 @@ class WeActProbeTest {
 
     @Test fun adapterDisconnectWhileReceivingIsATransportError() {
         val failure = IOException("simulated USB disconnect")
-        val serial = session(Turn(TX_LAST, listOf("\r"), readFailure = failure))
+        val serial = session(Turn(TX_LAST, listOf("\r"), readFailure = failure), close = false)
         val result = runExchange(serial)
 
         assertEquals(listOf(REQUEST_SENT), result.events)
@@ -109,7 +109,7 @@ class WeActProbeTest {
     }
 
     @Test fun aRejectedFragmentDoesNotCountAsACompleteRequest() {
-        val serial = session(Turn(TX_LAST, listOf("\u0007")))
+        val serial = session(Turn(TX_LAST, listOf("\u0007")), close = false)
         val result = runExchange(serial)
 
         assertTrue(result.events.isEmpty())
@@ -124,7 +124,6 @@ class WeActProbeTest {
             Turn(TX_FIRST, listOf("\r"), delayNs = 45),
             Turn(TX_MIDDLE, listOf("\r"), delayNs = 45),
             Turn(TX_LAST, emptyList()),
-            ack("C"),
         )
         val result = runExchange(serial)
 
@@ -279,12 +278,9 @@ class WeActProbeTest {
             DjiRsAttitudeReader(transport, 0x1234, port::now).readOnce(100)
         }
 
-    private fun session(last: Turn) = FakeSerial(
-        *SETUP.toTypedArray(),
-        Turn(TX_FIRST, listOf("\r")),
-        Turn(TX_MIDDLE, listOf("\r")),
-        last,
-        ack("C"),
+    private fun session(last: Turn, close: Boolean = true) = FakeSerial(
+        *(SETUP + listOf(Turn(TX_FIRST, listOf("\r")), Turn(TX_MIDDLE, listOf("\r")), last) +
+            if (close) listOf(ack("C")) else emptyList()).toTypedArray(),
     )
 
     private data class Turn(
@@ -313,6 +309,9 @@ class WeActProbeTest {
             failure = turn.readFailure
             delayNs = turn.delayNs
         }
+
+        override fun pollAvailable(timeoutNs: Long): ByteArray? =
+            if (reads.isNotEmpty() && delayNs == 0L) reads.removeFirst().toByteArray(Charsets.US_ASCII) else null
 
         override fun read(timeoutNs: Long): ByteArray? {
             check(timeoutNs > 0 && !closed)

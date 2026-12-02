@@ -5,6 +5,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -16,7 +17,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
@@ -27,6 +32,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -45,15 +51,294 @@ import ru.university.dronecv.camera.CaptureTimebase
 import ru.university.dronecv.camera.FrameStamp
 import ru.university.dronecv.camera.LiveBackend
 import ru.university.dronecv.camera.LiveController
+import ru.university.dronecv.camera.LiveFrameCapture
 import ru.university.dronecv.camera.LiveInference
+import ru.university.dronecv.camera.PreparedLiveFrame
 import ru.university.dronecv.detection.Detection
 import ru.university.dronecv.detection.NormalizedBox
 import ru.university.dronecv.weact.SerialIo
+import ru.university.dronecv.weact.ClassicCanFrame
+import ru.university.dronecv.gimbal.DjiRsGimbalPackets
 
 @RunWith(AndroidJUnit4::class)
 class DjiAttitudePanelInstrumentedTest {
     @get:Rule val compose = createComposeRule()
     private val panelVisible = mutableStateOf(true)
+
+    @Test fun physicalModeBContinuesForSevenProductiveSteps() {
+        val fixture = TurnFramingInstrumentedTest.Fixture(yoloPeriodNs = 900_000_000L)
+        val usb = centerUsb(moreReplies = followingStepReplies(7))
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        usb.advanceClock = fixture::tick
+        val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
+            nowNs = { fixture.now }, initialSequence = 0x1234)
+        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        try {
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            listOf(87.0, 83.0, 79.0, 75.0, 71.0, 67.0, 63.0).forEachIndexed { index, x ->
+                compose.runOnIdle { fixture.tick(20_000_000); fixture.center = x; fixture.publish() }
+                compose.waitUntil(8_000) { model.centering.value.completedSteps >= index + 1 || model.centering.value.reason != null }
+                assertTrue(model.centering.value.completedSteps >= index + 1)
+                assertTrue(model.centering.value.running)
+            }
+            assertEquals(7, usb.writes.count { it == centerCommand.first() })
+            compose.runOnIdle { model.stopCentering() }
+            expectCenteringStop(model, CenteringStop.STOPPED)
+        } finally {
+            compose.runOnIdle { model.stopCentering(); fixture.controller.close() }
+        }
+    }
+
+    @Test fun physicalModeBReconnectKeepsNoProgressGuard() {
+        val fixture = TurnFramingInstrumentedTest.Fixture(yoloPeriodNs = 900_000_000L)
+        val devices = AtomicReference<List<WeActUsbDevice>>(emptyList())
+        val first = FakeWeAct(yawBeforeReply, failOn = { command, _ ->
+            if (command == request.first()) {
+                devices.set(emptyList())
+                throw WeActUsbException(WeActUsbIssue.DETACHED)
+            }
+            false
+        })
+        val returned = centerUsb(moreReplies = followingStepReplies(9))
+        val original = FakeUsbDevice("001", "same", first)
+        val delegate = FakeUsbDevice("009", "same", returned)
+        val grant = CompletableDeferred<Unit>()
+        val pending = CompletableDeferred<Unit>()
+        val later = object : WeActUsbDevice by delegate {
+            override suspend fun ensurePermission() {
+                notifyUsbPermissionRequest(true)
+                try { pending.complete(Unit); grant.await(); delegate.ensurePermission() }
+                finally { notifyUsbPermissionRequest(false) }
+            }
+        }
+        devices.set(listOf(original))
+        val usb = WeActUsb { devices.get() }
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        first.advanceClock = fixture::tick
+        returned.advanceClock = fixture::tick
+        val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") },
+            nowNs = { fixture.now }, initialSequence = 0x1234, prepareWeAct = usb::prepare)
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+            MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) }
+        } }
+        try {
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            compose.runOnIdle { fixture.tick(20_000_000); fixture.center = 80.0; fixture.publish() }
+            compose.waitUntil(8_000) { first.closed == 1 }
+            devices.set(listOf(later))
+            runBlocking { withTimeout(5_000) { pending.await() } }
+            compose.runOnIdle {
+                owner.registry.currentState = Lifecycle.State.STARTED
+                fixture.controller.configure(false, 0.5f, "activity_paused")
+                fixture.controller.syncCameraPreview(false, 0.5f)
+            }
+            grant.complete(Unit)
+            compose.waitUntil(8_000) { returned.closed == 1 }
+            var newSource = 0L
+            val capture = LiveFrameCapture<TurnFramingInstrumentedTest.Frame, TurnFramingInstrumentedTest.Frame>(fixture.controller) {
+                PreparedLiveFrame(TurnFramingInstrumentedTest.Frame(), 0.0)
+            }
+            fun publish() {
+                fixture.tick(20_000_000)
+                capture.analyze(TurnFramingInstrumentedTest.Frame(), newSource,
+                    FrameStamp(fixture.now, CaptureTimebase.ELAPSED_REALTIME, fixture.now))
+            }
+            compose.runOnIdle {
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                newSource = fixture.controller.newSource()
+                fixture.controller.configure(true, 0.5f)
+                publish()
+            }
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            returned.advanceClock = { duration ->
+                var remaining = duration
+                while (remaining > 0) {
+                    val interval = minOf(remaining, 100_000_000L)
+                    fixture.tick(interval)
+                    capture.analyze(TurnFramingInstrumentedTest.Frame(), newSource,
+                        FrameStamp(fixture.now, CaptureTimebase.ELAPSED_REALTIME, fixture.now))
+                    remaining -= interval
+                }
+            }
+            compose.waitUntil(8_000) {
+                compose.runOnIdle { publish() }
+                fixture.controller.state.value.tracking?.observation?.phase == ru.university.dronecv.tracking.VisualPhase.TRACKING
+            }
+            repeat(5) { index ->
+                compose.waitUntil(8_000) {
+                    compose.runOnIdle { publish() }
+                    model.centering.value.completedSteps >= index + 1 || model.centering.value.reason != null
+                }
+                assertEquals(index + 1, model.centering.value.completedSteps)
+            }
+            // Continue frames through any loss and reacquisition until the guard stops the loop.
+            compose.waitUntil(8_000) {
+                compose.runOnIdle { publish() }
+                model.centering.value.reason != null || model.centering.value.completedSteps >= 6
+            }
+            assertEquals(CenteringStop.STEP_LIMIT, model.centering.value.reason)
+            assertEquals(5, model.centering.value.completedSteps)
+            assertEquals(5, returned.writes.count { it == centerCommand.first() })
+        } finally {
+            grant.complete(Unit)
+            compose.runOnIdle { model.stopCentering(); fixture.controller.close() }
+        }
+    }
+    private fun followingStepReplies(count: Int): Map<String, String> {
+        fun requestLast(sequence: Int, command: Int, payload: ByteArray): String =
+            DjiRsGimbalPackets.encodeRequest(sequence, command, payload).toList().chunked(8)
+                .map { ClassicCanFrame(0x223, it.toByteArray()).encode() }.last()
+        fun reply(template: String, sequence: Int): String {
+            val packet = template.split('\r').filter { it.isNotEmpty() }
+                .flatMap { ClassicCanFrame.parse(it).data.toList() }.toByteArray()
+            val bytes = java.nio.ByteBuffer.wrap(packet).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            fun crc(end: Int, polynomial: Int): Int {
+                var value = 0x3AA3
+                repeat(end) { index ->
+                    value = value xor (packet[index].toInt() and 0xff)
+                    repeat(8) { value = (value ushr 1) xor if (value and 1 != 0) polynomial else 0 }
+                }
+                return value
+            }
+            bytes.putShort(8, sequence.toShort())
+            bytes.putShort(10, crc(10, 0xA001).toShort())
+            bytes.putInt(packet.size - 4, crc(packet.size - 4, 0xEDB88320.toInt()))
+            return packet.toList().chunked(8).joinToString("") { ClassicCanFrame(0x222, it.toByteArray()).encode() + "\r" }
+        }
+        val replies = mutableMapOf<String, String>()
+        for (step in 1 until count) {
+            val sequence = 0x1234 + step * 7
+            replies[requestLast(sequence, 0x02, byteArrayOf(1))] = reply(yawBeforeReply, sequence)
+            replies[requestLast(sequence + 3, 0x00, byteArrayOf(30, 0, 0, 0, 0, 0, 12, 10))] = reply(centerAck, sequence + 3)
+            replies[requestLast(sequence + 1, 0x02, byteArrayOf(1))] = reply(movedYawReply, sequence + 1)
+            replies[requestLast(sequence + 2, 0x02, byteArrayOf(1))] = reply(settledYawReply, sequence + 2)
+        }
+        return replies
+    }
+
+    @Test fun physicalModeBWaitsAtCenterThenMovesOnLkFrame() {
+        val fixture = TurnFramingInstrumentedTest.Fixture(yoloPeriodNs = 900_000_000L)
+        val usb = centerUsb()
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        usb.advanceClock = fixture::tick
+        val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
+            nowNs = { fixture.now }, initialSequence = 0x1234)
+        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        try {
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            compose.runOnIdle { fixture.tick(); fixture.center = 50.0; fixture.publish() }
+            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            val yoloKey = fixture.controller.state.value.tracking!!.observation.lastYoloKey
+            compose.runOnIdle { fixture.tick(); fixture.center = 75.0; fixture.publish() }
+            compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 || model.centering.value.reason != null }
+            assertEquals(1, model.centering.value.completedSteps)
+            assertEquals(yoloKey, fixture.controller.state.value.tracking!!.observation.lastYoloKey)
+            compose.runOnIdle { model.stopCentering() }
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            usb.assertWrites(request + centerCommand + afterRequest + settledRequest)
+        } finally {
+            compose.runOnIdle { model.stopCentering(); fixture.controller.close() }
+        }
+    }
+
+    @Test fun physicalModeBLossAndRecoveryDuringYawReadRejectsPreparedCommand() {
+        val fixture = TurnFramingInstrumentedTest.Fixture(yoloPeriodNs = 500_000_000L)
+        val held = HeldReply(request.last(), yawBeforeReply)
+        val usb = centerUsb(heldReply = held, moreReplies = secondStepReplies)
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        usb.advanceClock = fixture::tick
+        val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
+            nowNs = { fixture.now }, initialSequence = 0x1234)
+        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        try {
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            compose.runOnIdle { fixture.tick(); fixture.publish() }
+            held.awaitReading()
+            compose.runOnIdle { fixture.tick(); fixture.visible = false; fixture.publish() }
+            assertEquals(CenteringStop.TARGET_LOST, model.centering.value.hold)
+            compose.runOnIdle { fixture.visible = true }
+            compose.waitUntil(8_000) {
+                compose.runOnIdle { fixture.tick(100_000_000); fixture.publish() }
+                fixture.controller.state.value.tracking?.observation?.phase == ru.university.dronecv.tracking.VisualPhase.TRACKING
+            }
+            held.release.countDown()
+            compose.waitUntil(8_000) { model.centering.value.steps.isEmpty() || model.centering.value.reason != null }
+            assertTrue(model.centering.value.running)
+            assertTrue(usb.writes.none { it == centerCommand.last() })
+            compose.runOnIdle { fixture.tick(10_000_000); fixture.publish() }
+            compose.waitUntil(8_000) {
+                model.centering.value.completedSteps == 1 || model.centering.value.reason != null
+            }
+            assertEquals(1, model.centering.value.completedSteps)
+            assertTrue(usb.writes.none { it == centerCommand.last() })
+            assertEquals(1, usb.writes.count { it == secondStepRequests[6] })
+            compose.runOnIdle { model.stopCentering() }
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            assertTrue(usb.writes.none { it == centerCommand.last() })
+        } finally {
+            held.release.countDown()
+            compose.runOnIdle { model.stopCentering(); fixture.controller.close() }
+        }
+    }
+
+    @Test fun physicalModeBStopRejectsLateYawAndCameraCallbacks() {
+        val fixture = TurnFramingInstrumentedTest.Fixture()
+        val held = HeldReply(request.last(), yawBeforeReply)
+        val usb = centerUsb(heldReply = held)
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        usb.advanceClock = fixture::tick
+        val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
+            nowNs = { fixture.now }, initialSequence = 0x1234)
+        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        try {
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            compose.runOnIdle { fixture.tick(); fixture.publish() }
+            held.awaitReading()
+            compose.runOnIdle { model.stopCentering(); fixture.tick(); fixture.publish() }
+            held.release.countDown()
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            compose.runOnIdle { fixture.tick(); fixture.publish() }
+            assertTrue(!model.centering.value.running)
+            assertTrue(usb.writes.none { it == centerCommand.last() })
+        } finally {
+            held.release.countDown()
+            compose.runOnIdle { model.stopCentering(); fixture.controller.close() }
+        }
+    }
+
+    @Test fun physicalModeBSourceInvalidationRejectsLateYaw() {
+        val fixture = TurnFramingInstrumentedTest.Fixture()
+        val held = HeldReply(request.last(), yawBeforeReply)
+        val usb = centerUsb(heldReply = held)
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        usb.advanceClock = fixture::tick
+        val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
+            nowNs = { fixture.now }, initialSequence = 0x1234)
+        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        try {
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            compose.runOnIdle { fixture.tick(); fixture.publish() }
+            held.awaitReading()
+            compose.runOnIdle { fixture.controller.configure(false, .5f) }
+            held.release.countDown()
+            expectCenteringStop(model, CenteringStop.SOURCE_CHANGED)
+            assertTrue(usb.writes.none { it == centerCommand.last() })
+        } finally {
+            held.release.countDown()
+            compose.runOnIdle { model.stopCentering(); fixture.controller.close() }
+        }
+    }
 
     @Test fun readsOneAttitudeAndDisablesAnotherClickWhileBusy() {
         val usb = FakeWeAct(validReply)
@@ -107,6 +392,50 @@ class DjiAttitudePanelInstrumentedTest {
         usb.assertWrites(request + yawCommand + afterRequest)
     }
 
+    @Test fun manualTurnInModeBRetainsFramingAfterLiveBoxClears() {
+        val fixture = TurnFramingInstrumentedTest.Fixture()
+        val usb = turnUsb(after = movedYawReply)
+        val frames = DiagnosticFrames()
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        usb.advanceClock = { duration ->
+            var remaining = duration
+            while (remaining > 0) {
+                val interval = minOf(remaining, 100_000_000L)
+                fixture.tick(interval)
+                fixture.publish()
+                remaining -= interval
+            }
+        }
+        val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
+            nowNs = { fixture.now }, initialSequence = 0x1234)
+        compose.setContent { MaterialTheme { Column { DjiAttitudePanel(model, fixture.controller, frames) } } }
+        try {
+            compose.runOnIdle { fixture.tick(); fixture.publish() }
+            turnButton().performClick()
+            compose.runOnIdle { fixture.center = 85.0 }
+            compose.waitUntil(8_000) {
+                compose.runOnIdle { fixture.tick(); fixture.publish() }
+                model.ui.value.turn?.yawDelta != null
+            }
+            try { compose.waitUntil(5_000) {
+                compose.runOnIdle {
+                    fixture.tick()
+                    fixture.center = 85.0
+                    fixture.publish()
+                }
+                model.ui.value.framing?.after != null
+            } } catch (error: AssertionError) { throw AssertionError("ui=${model.ui.value} live=${fixture.controller.state.value.tracking}", error) }
+            compose.runOnIdle { fixture.controller.configure(false, .5f) }
+            assertEquals(25.0, model.ui.value.framing!!.before!!, .01)
+            assertEquals(35.0, model.ui.value.framing!!.after!!, .01)
+            assertEquals(2.7, model.ui.value.framing!!.yaw!!, .01)
+            compose.onNodeWithText(String.format(Locale.getDefault(), "X до: %+.2f%% · X после: %+.2f%%", 25.0, 35.0)).assertExists()
+            usb.assertWrites(request + yawCommand + afterRequest)
+        } finally {
+            compose.runOnIdle { fixture.controller.close() }
+        }
+    }
+
     @Test fun closingPanelRejectsLateBaselineAndKeepsButtonsBusyThroughUsbClose() {
         val reply = HeldReply(request.last(), yawBeforeReply)
         val finishClose = CountDownLatch(1)
@@ -139,7 +468,7 @@ class DjiAttitudePanelInstrumentedTest {
         expectTransmission("Не начата")
         compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
         assertEquals(0L, reply.returned.count)
-        usb.assertExchange()
+        usb.assertWrites(request, closeCan = false)
         assertEquals(1, opened.get())
 
         turnButton().performClick()
@@ -179,7 +508,7 @@ class DjiAttitudePanelInstrumentedTest {
         expectTurn("Подтверждение не получено")
         expectTransmission("Подтверждена")
         compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
-        usb.assertWrites(request + yawCommand)
+        usb.assertWrites(request + yawCommand, closeCan = false)
     }
 
     @Test fun closingPanelAfterPositionAckKeepsAcceptanceAndNoMeasurement() {
@@ -194,7 +523,7 @@ class DjiAttitudePanelInstrumentedTest {
         expectTurn("Принята")
         expectTransmission("Подтверждена")
         compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
-        usb.assertWrites(request + yawCommand + afterRequest)
+        usb.assertWrites(request + yawCommand + afterRequest, closeCan = false)
     }
 
     @Test fun showsAcceptedCommandWithZeroMeasuredMovement() {
@@ -235,6 +564,30 @@ class DjiAttitudePanelInstrumentedTest {
         expectTurn("Принята")
         compose.onNodeWithText("Угол после поворота: DJI не ответил").assertIsDisplayed()
         usb.assertWrites(request + yawCommand + afterRequest)
+    }
+
+    @Test fun manualTurnStopsAfterMissingCanAck() {
+        val usb = turnUsb(
+            missingCanAcks = setOf(afterRequest[1]),
+            moreReplies = mapOf(retryRequest.last() to unchangedYawReply + retryYawReply),
+        )
+        show(usb)
+        turnButton().performClick()
+
+        expectTurn("Принята")
+        usb.assertWrites(request + yawCommand + afterRequest.take(2))
+    }
+
+    @Test fun manualTurnStopsAfterMalformedSlcanFrame() {
+        val usb = turnUsb(moreReplies = mapOf(
+            afterRequest.last() to "t2228AA\r",
+            retryRequest.last() to retryYawReply,
+        ))
+        show(usb)
+        turnButton().performClick()
+
+        expectTurn("Принята")
+        usb.assertWrites(request + yawCommand + afterRequest, closeCan = false)
     }
 
     @Test fun originalWeActReturnsWithNewDeviceNameAndFreshSequence() {
@@ -448,15 +801,15 @@ class DjiAttitudePanelInstrumentedTest {
         button().performClick()
         expect(if (canAck == null) "Тайм-аут подтверждения передачи CAN от WeAct" else "WeAct отклонил передачу CAN")
         compose.onNodeWithText("DJI не ответил").assertDoesNotExist()
-        assertEquals(setupCommands + request.first() + "C", usb.writes)
+        assertEquals(setupCommands + request.first(), usb.writes)
         assertEquals(1, usb.closed)
     }
 
-    @Test fun cancelledReadClosesCanAndUsbWithoutResending() {
+    @Test fun cancelledReadClosesUsbWithoutResending() {
         assertCancelledReadClosesCanAndUsb(acknowledgeClose = true)
     }
 
-    @Test fun cancelledReadClosesUsbWhenCanCloseTimesOut() {
+    @Test fun cancelledReadDoesNotWaitForCanClose() {
         assertCancelledReadClosesCanAndUsb(acknowledgeClose = false)
     }
 
@@ -471,8 +824,8 @@ class DjiAttitudePanelInstrumentedTest {
             compose.runOnIdle { scope.cancel() }
         }
         runBlocking { withTimeout(5_000) { scope.coroutineContext.job.join() } }
-        usb.assertExchange()
-        assertEquals(if (acknowledgeClose) 0L else 2_000_000_000L, usb.nowNs)
+        usb.assertWrites(request, closeCan = false)
+        assertEquals(0L, usb.nowNs)
     }
 
     @Test fun reportsBadCrcAndClosesUsb() {
@@ -488,7 +841,7 @@ class DjiAttitudePanelInstrumentedTest {
         show(usb)
         button().performClick()
         expect("Ошибка обмена через WeAct")
-        assertEquals(setupCommands + "C", usb.writes)
+        assertEquals(setupCommands, usb.writes)
         assertEquals(1, usb.closed)
     }
 
@@ -497,7 +850,7 @@ class DjiAttitudePanelInstrumentedTest {
         show(usb)
         button().performClick()
         expect("Адаптер WeAct отключён")
-        assertEquals(setupCommands + request.first() + "C", usb.writes)
+        assertEquals(setupCommands + request.first(), usb.writes)
         assertEquals(1, usb.closed)
     }
 
@@ -511,6 +864,147 @@ class DjiAttitudePanelInstrumentedTest {
         show { throw WeActUsbException(WeActUsbIssue.ACCESS_DENIED) }
         button().performClick()
         expect("Доступ к WeAct не предоставлен", firmware = false)
+    }
+
+    @Test fun permissionPauseResumesOnFreshCameraFrameWithoutSecondTap() {
+        val usb = centerUsb()
+        val grant = CompletableDeferred<Unit>()
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, {
+                notifyUsbPermissionRequest(true)
+                try { grant.await() } finally { notifyUsbPermissionRequest(false) }
+                WeActConnection(usb) { error("Unexpected reconnect") }
+            }, initialSequence = 0x1234)
+            val owner = object : LifecycleOwner {
+                val registry = LifecycleRegistry(this)
+                override val lifecycle: Lifecycle get() = registry
+            }
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+            compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                MaterialTheme { Column {
+                    PhysicalCenteringControls(controller, yoloReady = true, model = model)
+                    PhysicalCenteringReadings(model)
+                } }
+            } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.detail == "Подтвердите доступ к WeAct в Android" }
+            compose.runOnIdle {
+                owner.registry.currentState = Lifecycle.State.STARTED
+                controller.configure(false, 0.5f, "activity_paused")
+                controller.syncCameraPreview(false, 0.5f)
+                controller.syncCameraPreview(false, 0.5f)
+            }
+            assertTrue(model.centering.value.running)
+            grant.complete(Unit)
+            compose.waitUntil(8_000) { usb.writes.contains("O") }
+            assertTrue(model.centering.value.running)
+            assertTrue(!model.centering.value.ready)
+            assertEquals(setupCommands, usb.writes)
+            compose.runOnIdle {
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                controller.newSource()
+                controller.configure(true, 0.5f)
+                publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            }
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            assertEquals(setupCommands, usb.writes)
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            usb.assertWrites(request + centerCommand + afterRequest + settledRequest)
+        }
+    }
+
+    @Test fun detectionStopDuringPausedPreviewRejectsLateUsbPermission() {
+        val usb = centerUsb()
+        val permission = CompletableDeferred<Continuation<WeActConnection>>()
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, {
+                notifyUsbPermissionRequest(true)
+                try { suspendCoroutine { permission.complete(it) } } finally { notifyUsbPermissionRequest(false) }
+            })
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            val response = runBlocking { withTimeout(5_000) { permission.await() } }
+            compose.runOnIdle {
+                controller.configure(false, 0.5f, "activity_paused")
+                controller.syncCameraPreview(false, 0.5f)
+                controller.configure(false, 0.5f)
+            }
+            response.resume(WeActConnection(usb) { error("Unexpected reconnect") })
+            expectCenteringStop(model, CenteringStop.SOURCE_CHANGED)
+            compose.runOnIdle {
+                controller.newSource()
+                controller.configure(true, 0.5f)
+                publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            }
+            assertTrue(!model.centering.value.running)
+            assertTrue(!model.centering.value.ready)
+            assertEquals(0, usb.writes.count { it.startsWith("t223") })
+            assertEquals(1, usb.closed)
+        }
+    }
+
+    @Test fun lateUsbPermissionAfterStopCannotStartFollow() {
+        val usb = centerUsb()
+        val permission = CompletableDeferred<Continuation<WeActConnection>>()
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, {
+                notifyUsbPermissionRequest(true)
+                try { suspendCoroutine { permission.complete(it) } } finally { notifyUsbPermissionRequest(false) }
+            })
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            val response = runBlocking { withTimeout(5_000) { permission.await() } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            response.resume(WeActConnection(usb) { error("Unexpected reconnect") })
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            assertTrue(!model.centering.value.ready)
+            assertEquals(0, usb.writes.count { it.startsWith("t223") })
+            assertEquals(1, usb.closed)
+        }
+    }
+
+    @Test fun deniedUsbPermissionEndsPendingFollowWithReason() {
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { throw WeActUsbException(WeActUsbIssue.ACCESS_DENIED) })
+            compose.setContent { MaterialTheme { Column {
+                PhysicalCenteringControls(controller, true, model)
+                PhysicalCenteringReadings(model)
+            } } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.ERROR)
+            compose.onNodeWithText("Доступ к WeAct не предоставлен").assertIsDisplayed()
+            assertTrue(!model.centering.value.ready)
+        }
+    }
+
+    @Test fun stoppingDetectionOrChangingSourceCancelsPendingPermission() {
+        for (event in listOf("detection_stop", "camera_source_changed")) {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val pending = CompletableDeferred<Unit>()
+            centeringController().use { controller ->
+                val model = DjiAttitudeViewModel(app, {
+                    notifyUsbPermissionRequest(true)
+                    try { pending.await() } finally { notifyUsbPermissionRequest(false) }
+                    error("Cancelled permission must not open")
+                })
+                compose.runOnIdle { model.startCentering(controller) }
+                compose.waitUntil(8_000) { model.centering.value.detail != null }
+                compose.runOnIdle {
+                    controller.configure(false, 0.5f, "activity_paused")
+                    controller.configure(false, 0.5f, event)
+                }
+                expectCenteringStop(model, CenteringStop.SOURCE_CHANGED)
+                pending.complete(Unit)
+                assertTrue(!model.centering.value.ready)
+            }
+        }
     }
 
     @Test fun continuousFollowWithClosedDiagnosticsAndUsbPermission() {
@@ -537,6 +1031,7 @@ class DjiAttitudePanelInstrumentedTest {
             fun frame(x: Float?) = publishCenteringFrame(controller, x, SystemClock.elapsedRealtimeNanos())
             frame(0.5f)
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
+            compose.onNodeWithText("DJI · По горизонтали в центре · ожидание кадра · шагов: 0").assertIsDisplayed()
             assertEquals(setupCommands, usb.writes)
             frame(0.78f)
             compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
@@ -545,16 +1040,256 @@ class DjiAttitudePanelInstrumentedTest {
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
             assertEquals(0, model.centering.value.completedSteps)
             frame(null)
-            compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.TARGET_LOST }
-            compose.onNodeWithText("DJI · Поиск цели · 0/5").assertIsDisplayed()
-            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest, usb.writes)
+            expectCenteringStop(model, CenteringStop.TARGET_LOST)
+            compose.onNodeWithText("DJI · Цель потеряна · шагов: 0").assertIsDisplayed()
+            compose.waitUntil(8_000) { usb.closed == 1 }
+            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest + "C", usb.writes)
             frame(0.78f)
-            compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
-            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest + secondStepRequests, usb.writes)
+            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest + "C", usb.writes)
+            usb.assertWrites(request + centerCommand + afterRequest + settledRequest)
+            assertEquals(1, opened.get())
+        }
+    }
+
+    @Test fun baselineDetachWaitsForSameWeActAndFreshFrameBeforeOneCommand() {
+        val devices = AtomicReference<List<WeActUsbDevice>>(emptyList())
+        val first = FakeWeAct(yawBeforeReply, failOn = { command, _ ->
+            if (command == request.first()) { devices.set(emptyList()); throw WeActUsbException(WeActUsbIssue.DETACHED) }
+            false
+        })
+        val returned = centerUsb(moreReplies = secondStepReplies)
+        val originalDevice = FakeUsbDevice("001", "same", first)
+        val returnedDevice = FakeUsbDevice("009", "same", returned)
+        devices.set(listOf(originalDevice))
+        val usb = WeActUsb { devices.get() }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
+                prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { Column {
+                PhysicalCenteringControls(controller, true, model)
+                PhysicalCenteringReadings(model)
+            } } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            assertEquals(0, originalDevice.openCount)
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { first.closed == 1 }
+            devices.set(listOf(returnedDevice))
+            compose.waitUntil(8_000) { returned.closed == 1 && model.centering.value.detail == null }
+            assertEquals(1, returnedDevice.openCount)
+            assertTrue(returned.writes.isEmpty())
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 && returned.closed == 2 }
+            assertEquals(setupCommands + secondStepRequests + "C", returned.writes)
             compose.onNodeWithTag("physical-centering-toggle").performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
-            usb.assertWrites(request + centerCommand + afterRequest + settledRequest + secondStepRequests)
-            assertEquals(1, opened.get())
+            assertEquals(setupCommands + secondStepRequests + "C", returned.writes)
+            assertEquals(2, returned.closed)
+        }
+    }
+
+    @Test fun reconnectPermissionPauseWaitsForResumedCameraAndFreshExposure() {
+        val devices = AtomicReference<List<WeActUsbDevice>>(emptyList())
+        val first = FakeWeAct(yawBeforeReply, failOn = { command, _ ->
+            if (command == request.first()) { devices.set(emptyList()); throw WeActUsbException(WeActUsbIssue.DETACHED) }
+            false
+        })
+        val returned = centerUsb(moreReplies = secondStepReplies)
+        val original = FakeUsbDevice("001", "same", first)
+        val delegate = FakeUsbDevice("009", "same", returned)
+        val grant = CompletableDeferred<Unit>()
+        val pending = CompletableDeferred<Unit>()
+        val later = object : WeActUsbDevice by delegate {
+            override suspend fun ensurePermission() {
+                notifyUsbPermissionRequest(true)
+                try { pending.complete(Unit); grant.await(); delegate.ensurePermission() }
+                finally { notifyUsbPermissionRequest(false) }
+            }
+        }
+        devices.set(listOf(original))
+        val usb = WeActUsb { devices.get() }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
+                prepareWeAct = usb::prepare)
+            val owner = object : LifecycleOwner {
+                val registry = LifecycleRegistry(this)
+                override val lifecycle: Lifecycle get() = registry
+            }
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+            compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                MaterialTheme { PhysicalCenteringControls(controller, true, model) }
+            } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { first.closed == 1 }
+            devices.set(listOf(later))
+            runBlocking { withTimeout(5_000) { pending.await() } }
+            compose.runOnIdle {
+                owner.registry.currentState = Lifecycle.State.STARTED
+                controller.configure(false, 0.5f, "activity_paused")
+                controller.syncCameraPreview(false, 0.5f)
+            }
+            grant.complete(Unit)
+            compose.waitUntil(8_000) { returned.closed == 1 }
+            assertTrue(model.centering.value.running)
+            assertTrue(returned.writes.isEmpty())
+            compose.runOnIdle {
+                owner.registry.currentState = Lifecycle.State.RESUMED
+                controller.newSource()
+                controller.configure(true, 0.5f)
+            }
+            publishCenteringFrame(controller, 0.5f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            assertTrue(returned.writes.isEmpty())
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            assertEquals(1, returned.writes.count { it == centerCommand.first() })
+        }
+    }
+
+    @Test fun secondAbsenceWaitsForOriginalAdapterAndFreshFrame() = secondAbsence("return")
+    @Test fun secondAbsenceTimesOut() = secondAbsence("timeout")
+    @Test fun secondAbsenceStopIgnoresLateReturn() = secondAbsence("stop")
+
+    private fun secondAbsence(outcome: String) {
+        val devices = AtomicReference<List<WeActUsbDevice>>(emptyList())
+        val first = FakeWeAct(yawBeforeReply, failOn = { command, _ ->
+            if (command == request.first()) { devices.set(emptyList()); throw WeActUsbException(WeActUsbIssue.DETACHED) }
+            false
+        })
+        val returned = centerUsb()
+        val original = FakeUsbDevice("001", "same", first)
+        val later = FakeUsbDevice("009", "same", returned)
+        devices.set(listOf(original))
+        val usb = WeActUsb { devices.get() }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1226,
+                reconnectTimeoutMs = if (outcome == "timeout") 400 else 5_000, prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { Column {
+                PhysicalCenteringControls(controller, true, model)
+                PhysicalCenteringReadings(model)
+            } } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { first.closed == 1 }
+            devices.set(listOf(later))
+            compose.waitUntil(8_000) { returned.closed == 1 && model.centering.value.detail == null }
+            devices.set(emptyList())
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { model.centering.value.detail == "Ожидаем подключения WeAct…" }
+            assertTrue(returned.writes.isEmpty())
+            when (outcome) {
+                "timeout" -> {
+                    expectCenteringStop(model, CenteringStop.ERROR)
+                    assertEquals("Истекло время ожидания исходного WeAct", model.centering.value.detail)
+                }
+                "stop" -> {
+                    compose.onNodeWithText("Ожидаем подключения WeAct…").assertIsDisplayed()
+                    compose.onNodeWithTag("physical-centering-toggle").performClick()
+                    expectCenteringStop(model, CenteringStop.STOPPED)
+                    assertEquals(null, model.centering.value.detail)
+                    compose.onNodeWithText("Ожидаем подключения WeAct…").assertDoesNotExist()
+                    devices.set(listOf(later))
+                    publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+                    compose.waitForIdle()
+                    assertEquals(CenteringStop.STOPPED, model.centering.value.reason)
+                    assertTrue(!model.centering.value.running)
+                    assertEquals(null, model.centering.value.detail)
+                    compose.onNodeWithText("Ожидаем подключения WeAct…").assertDoesNotExist()
+                    assertEquals(1, later.openCount)
+                    assertTrue(returned.writes.isEmpty())
+                }
+                else -> {
+                    devices.set(listOf(later))
+                    compose.waitUntil(8_000) { returned.closed == 2 && model.centering.value.detail == null }
+                    assertTrue(returned.writes.isEmpty())
+                    publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+                    compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
+                    compose.onNodeWithTag("physical-centering-toggle").performClick()
+                    expectCenteringStop(model, CenteringStop.STOPPED)
+                    assertEquals(1, returned.writes.count { it == centerCommand.first() })
+                }
+            }
+        }
+    }
+
+    @Test fun baselineDetachStopRejectsLateAdapterReturn() {
+        val devices = AtomicReference<List<WeActUsbDevice>>(emptyList())
+        val first = FakeWeAct(yawBeforeReply, failOn = { command, _ ->
+            if (command == request.first()) { devices.set(emptyList()); throw WeActUsbException(WeActUsbIssue.DETACHED) }
+            false
+        })
+        val returned = centerUsb()
+        val original = FakeUsbDevice("001", "same", first)
+        val later = FakeUsbDevice("009", "same", returned)
+        devices.set(listOf(original))
+        val usb = WeActUsb { devices.get() }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
+                prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            compose.waitUntil(8_000) { first.closed == 1 }
+            devices.set(emptyList())
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            devices.set(listOf(later))
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            assertEquals(0, later.openCount)
+            assertTrue(returned.writes.isEmpty())
+        }
+    }
+
+    @Test fun baselineDetachTimesOutWaitingForWeAct() {
+        val devices = AtomicReference<List<WeActUsbDevice>>(emptyList())
+        val first = FakeWeAct(yawBeforeReply, failOn = { command, _ ->
+            if (command == request.first()) { devices.set(emptyList()); throw WeActUsbException(WeActUsbIssue.DETACHED) }
+            false
+        })
+        val original = FakeUsbDevice("001", "same", first)
+        devices.set(listOf(original))
+        val usb = WeActUsb { devices.get() }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
+                reconnectTimeoutMs = 400, prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            expectCenteringStop(model, CenteringStop.ERROR)
+            assertEquals("Истекло время ожидания исходного WeAct", model.centering.value.detail)
+            assertEquals(1, original.openCount)
+            assertEquals(1, first.closed)
+            assertEquals(0, first.writes.count { it == centerCommand.first() })
+        }
+    }
+
+    @Test fun detachDuringPositionTransmissionNeverRetriesCommand() {
+        val first = centerUsb(detachOn = centerCommand.first())
+        val original = FakeUsbDevice("001", "same", first)
+        val usb = WeActUsb { listOf(original) }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
+                prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            expectCenteringStop(model, CenteringStop.ERROR)
+            assertEquals(1, first.writes.count { it == centerCommand.first() })
+            assertEquals(1, original.openCount)
         }
     }
 
@@ -637,6 +1372,7 @@ class DjiAttitudePanelInstrumentedTest {
         val baseline = HeldReply(request.last(), yawBeforeReply)
         val usb = centerUsb(heldReply = baseline, moreReplies = moreReplies)
         val clock = AtomicLong(1_000_000_000L)
+        usb.advanceClock = { clock.addAndGet(it) }
         centeringController(clock::get).use { controller ->
             val model = showCentering(controller, clock::get) { WeActConnection(usb) { error("Unexpected reconnect") } }
             val publish: (Float) -> Unit = { x ->
@@ -668,9 +1404,40 @@ class DjiAttitudePanelInstrumentedTest {
         }
     }
 
+    @Test fun centeringStopsWithoutRetryAfterYawAckTimeout() {
+        val usb = centerUsb(missingCanAcks = setOf(afterRequest[1]))
+        centeringController().use { controller ->
+            val model = showCentering(controller) { WeActConnection(usb) { error("Unexpected reconnect") } }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            expectCenteringStop(model, CenteringStop.ERROR)
+            val state = model.centering.value
+            assertEquals(0, state.completedSteps)
+            assertEquals("Принята", state.steps.single().command.confirmation)
+            assertEquals(null, state.steps.single().after)
+            assertEquals("Угол после поворота: Тайм-аут подтверждения передачи CAN от WeAct", state.detail)
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            usb.assertWrites(request + centerCommand + afterRequest.take(2))
+        }
+    }
+
+    @Test fun centeringStopsWithoutRetryAfterSettledAckTimeout() {
+        val usb = centerUsb(missingCanAcks = setOf(settledRequest[1]))
+        centeringController().use { controller ->
+            val model = showCentering(controller) { WeActConnection(usb) { error("Unexpected reconnect") } }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            expectCenteringStop(model, CenteringStop.ERROR)
+            val state = model.centering.value
+            assertEquals(0, state.completedSteps)
+            assertEquals("Принята", state.steps.single().command.confirmation)
+            assertEquals(null, state.steps.single().settled)
+            assertEquals("Угол после поворота: Тайм-аут подтверждения передачи CAN от WeAct", state.detail)
+            usb.assertWrites(request + centerCommand + afterRequest + settledRequest.take(2))
+        }
+    }
+
     @Test fun centeringReopensForReadOnlyAndDoesNotContinueAfterDetach() {
         val usb = centerUsb(detachOn = settledRequest.last())
-        val reconnected = FakeWeAct(additionalReplies = mapOf(centerRecoveryRequest.last() to centerRecoveryReply))
+        val reconnected = FakeWeAct(additionalReplies = mapOf(reconnectRequest.last() to reconnectReply))
         centeringController().use { controller ->
             val model = showCentering(controller) {
                 WeActConnection(usb) {
@@ -686,7 +1453,7 @@ class DjiAttitudePanelInstrumentedTest {
             assertEquals("Принята", result.command.confirmation)
             assertEquals(-177.4, checkNotNull(result.recovered), 0.0)
             usb.assertWrites(request + centerCommand + afterRequest + settledRequest)
-            reconnected.assertWrites(centerRecoveryRequest)
+            reconnected.assertWrites(reconnectRequest)
         }
     }
 
@@ -701,7 +1468,7 @@ class DjiAttitudePanelInstrumentedTest {
             expectCenteringStop(model, CenteringStop.STOPPED)
             assertEquals(0, model.centering.value.completedSteps)
             assertEquals("Принята", model.centering.value.steps.single().command.confirmation)
-            usb.assertWrites(request + centerCommand + afterRequest)
+            usb.assertWrites(request + centerCommand + afterRequest, closeCan = false)
             button().assertIsEnabled()
         }
     }
@@ -835,12 +1602,15 @@ class DjiAttitudePanelInstrumentedTest {
         after: String? = null,
         detachOn: String? = null,
         heldReply: HeldReply? = null,
+        missingCanAcks: Set<String> = emptySet(),
+        moreReplies: Map<String, String> = emptyMap(),
     ) =
         FakeWeAct(
             yawBeforeReply,
             detachOn = detachOn,
             heldReply = heldReply,
-            additionalReplies = mapOf(yawCommand.last() to ack, afterRequest.last() to after),
+            missingCanAcks = missingCanAcks,
+            additionalReplies = mapOf(yawCommand.last() to ack, afterRequest.last() to after) + moreReplies,
         )
 
     private fun centerUsb(
@@ -848,10 +1618,12 @@ class DjiAttitudePanelInstrumentedTest {
         detachOn: String? = null,
         heldReply: HeldReply? = null,
         moreReplies: Map<String, String> = emptyMap(),
+        missingCanAcks: Set<String> = emptySet(),
     ) = FakeWeAct(
         yawBeforeReply,
         detachOn = detachOn,
         heldReply = heldReply,
+        missingCanAcks = missingCanAcks,
         additionalReplies = mapOf(centerCommand.last() to ack, afterRequest.last() to movedYawReply,
             settledRequest.last() to settledYawReply) + moreReplies,
     )
@@ -863,6 +1635,7 @@ class DjiAttitudePanelInstrumentedTest {
     ) : WeActUsbDevice {
         private var permission = false
         private var openings = 0
+        val openCount get() = openings
 
         override fun permittedSerial(): String? = serialNumber.takeIf { permission }
 
@@ -919,14 +1692,21 @@ class DjiAttitudePanelInstrumentedTest {
         private val acknowledgeClose: Boolean = true,
         private val additionalReplies: Map<String, String?> = emptyMap(),
         private val finishClose: CountDownLatch? = null,
+        private val missingCanAcks: Set<String> = emptySet(),
     ) : SerialIo {
         private val pending = ArrayDeque<String>()
         val writes = mutableListOf<String>()
         val closing = CountDownLatch(1)
         var nowNs = 0L
             private set
+        var advanceClock: ((Long) -> Unit)? = null
         var closed = 0
             private set
+
+        override fun pollAvailable(timeoutNs: Long): ByteArray? {
+            assertNotEquals(Looper.getMainLooper(), Looper.myLooper())
+            return pending.removeFirstOrNull()?.toByteArray(Charsets.US_ASCII)
+        }
 
         override fun read(timeoutNs: Long): ByteArray? {
             assertNotEquals(Looper.getMainLooper(), Looper.myLooper())
@@ -934,6 +1714,7 @@ class DjiAttitudePanelInstrumentedTest {
             if (chunk == null) {
                 if (heldReply != null && writes.last() == heldReply.afterWrite) return heldReply.read()
                 nowNs += timeoutNs
+                advanceClock?.invoke(timeoutNs)
             }
             return chunk?.toByteArray(Charsets.US_ASCII)
         }
@@ -945,6 +1726,7 @@ class DjiAttitudePanelInstrumentedTest {
             writes += command
             if (command == detachOn) throw WeActUsbException(WeActUsbIssue.DETACHED)
             if (failOn(command, writes)) throw IOException("USB write failed")
+            if (command in missingCanAcks) return
             when (command) {
                 "V" -> {
                     pending.addLast(version.take(12))
@@ -968,8 +1750,8 @@ class DjiAttitudePanelInstrumentedTest {
 
         fun assertExchange() = assertWrites(request)
 
-        fun assertWrites(exchange: List<String>) {
-            assertEquals(setupCommands + exchange + "C", writes)
+        fun assertWrites(exchange: List<String>, closeCan: Boolean = detachOn !in writes && missingCanAcks.none { it in writes }) {
+            assertEquals(setupCommands + exchange + if (closeCan) listOf("C") else emptyList(), writes)
             assertEquals(1, closed)
         }
     }
@@ -992,26 +1774,30 @@ class DjiAttitudePanelInstrumentedTest {
         val centerAck = "t2228AA13002000000000\rt2228371294410E0000C1\rt2223E01B23\r"
         val settledRequest = listOf("t2238AA13000300000000", "t2238361287130E020112", "t22339AB6E9")
         val settledYawReply = "t2228AA1A002000000000\rt22283612FF810E020001\rt222811F90A00F8FF6A02\rt2222229D\r"
-        val centerRecoveryRequest = listOf("t2238AA13000300000000", "t2238381283730E02018C", "t2233B02F77")
-        val centerRecoveryReply = "t2228AA1A002000000000\rt22283812FBE10E020001\rt222812F90A00F8FF0388\rt2222FF83\r"
+        val centerRecoveryRequest = listOf("t2238AA13000300000000", "t2238391282E30E02012C", "t2233737851")
+        val centerRecoveryReply = "t2228AA1A002000000000\rt22283912FA710E020001\rt222812F90A00F8FF4ED4\rt2222425C\r"
+        val afterRecoveryRequest = listOf("t2238AA13000300000000", "t2238381283730E02018C", "t2233B02F77")
+        val afterRecoveryReply = "t2228AA1A002000000000\rt22283812FBE10E020001\rt222812F90A00F8FF0388\rt2222FF83\r"
+        val reconnectRequest = listOf("t2238AA13000300000000", "t22383A1282130E020116", "t22337FF6E6")
+        val reconnectReply = "t2228AA1A002000000000\rt22283A12FA810E020001\rt222812F90A00F8FFF996\rt2222E0A9\r"
         val secondStepRequests = listOf(
-            "t2238AA13000300000000", "t2238391282E30E02012C", "t2233737851",
-            "t2238AA1A000300000000", "t22383C12EBE30E001E00", "t2238000000000C0A41F0", "t2232C573",
-            "t2238AA13000300000000", "t22383A1282130E020116", "t22337FF6E6",
             "t2238AA13000300000000", "t22383B1283830E0201B6", "t2233BCA1C0",
+            "t2238AA1A000300000000", "t22383E12EA830E001E00", "t2238000000000C0ABBEE", "t2232DA59",
+            "t2238AA13000300000000", "t22383C1281B30E0201F9", "t223329ED8F",
+            "t2238AA13000300000000", "t22383D1280230E020159", "t2233EABAA9",
         )
         val secondStepReplies = mapOf(
-            "t2233737851" to "t2228AA1A002000000000\rt22283912FA710E020001\rt222811F90A00F8FFE0A6\rt2222D6DA\r",
-            "t2232C573" to "t2228AA13002000000000\rt22283C1293710E00008A\rt2223901763\r",
-            "t22337FF6E6" to "t2228AA1A002000000000\rt22283A12FA810E020001\rt22282CF90A00F8FF24F0\rt22229097\r",
-            "t2233BCA1C0" to "t2228AA1A002000000000\rt22283B12FB110E020001\rt22282DF90A00F8FFCC7F\rt22227183\r",
+            "t2233BCA1C0" to "t2228AA1A002000000000\rt22283B12FB110E020001\rt222811F90A00F8FF1AB8\rt2222C9F0\r",
+            "t2232DA59" to "t2228AA13002000000000\rt22283E1292110E000010\rt22235FCEF2\r",
+            "t223329ED8F" to "t2228AA1A002000000000\rt22283C12F9210E020001\rt22282CF90A00F8FF2AD3\rt2222B1E9\r",
+            "t2233EABAA9" to "t2228AA1A002000000000\rt22283D12F8B10E020001\rt22282DF90A00F8FFC25C\rt222250FD\r",
         )
-        val leftCommand = listOf("t2238AA1A000300000000", "t22383C12EBE30E00E2FF", "t2238000000000C0A74BB", "t22323749")
+        val leftCommand = listOf("t2238AA1A000300000000", "t22383E12EA830E00E2FF", "t2238000000000C0A8EA5", "t22322863")
         val leftStepReplies = mapOf(
-            "t2233737851" to secondStepReplies.getValue("t2233737851"),
-            leftCommand.last() to secondStepReplies.getValue("t2232C573"),
-            "t22337FF6E6" to "t2228AA1A002000000000\rt22283A12FA810E020001\rt222806070A00F8FF4838\rt2222A3C6\r",
-            "t2233BCA1C0" to "t2228AA1A002000000000\rt22283B12FB110E020001\rt222805070A00F8FFAB16\rt22228A9F\r",
+            "t2233BCA1C0" to secondStepReplies.getValue("t2233BCA1C0"),
+            leftCommand.last() to secondStepReplies.getValue("t2232DA59"),
+            "t223329ED8F" to "t2228AA1A002000000000\rt22283C12F9210E020001\rt222806070A00F8FF461B\rt222282B8\r",
+            "t2233EABAA9" to "t2228AA1A002000000000\rt22283D12F8B10E020001\rt222805070A00F8FFA535\rt2222ABE1\r",
         )
     }
 }

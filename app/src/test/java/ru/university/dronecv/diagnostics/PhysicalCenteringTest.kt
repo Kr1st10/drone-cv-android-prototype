@@ -172,7 +172,7 @@ class PhysicalCenteringTest {
         assertEquals(listOf(1 to CenteringDirection.LEFT), sent)
     }
 
-    @Test fun continuousSessionWaitsAtCenterAndDuringLossAndResetsTheStepCount() = runTest {
+    @Test fun continuousSessionWaitsAtCenterAndStopsOnLoss() = runTest {
         val frames = Channel<TargetSignal>(8)
         val commands = mutableListOf<Int>()
         val holds = mutableListOf<CenteringStop>()
@@ -187,9 +187,137 @@ class PhysicalCenteringTest {
         send(2, 80); assertEquals(listOf(1), commands)
         send(3, 50); assertEquals(listOf(1), commands)
         send(4, null); assertEquals(listOf(1), commands)
-        send(5, 20); assertEquals(listOf(1, 1), commands)
-        assertEquals(listOf(CenteringStop.CENTERED, CenteringStop.CENTERED, CenteringStop.TARGET_LOST), holds)
-        result.cancel()
+        send(5, 20); assertEquals(listOf(1), commands)
+        assertEquals(listOf(CenteringStop.CENTERED, CenteringStop.CENTERED), holds)
+        assertEquals(CenteringStop.TARGET_LOST, result.await())
+    }
+
+    @Test fun continuousSessionStopsWhenAdmissionDetectsLoss() = runTest {
+        val frames = Channel<TargetSignal>(2)
+        frames.send(frame(1, 10, 11, 80))
+        frames.send(frame(2, 20, 21, 80))
+        var attempts = 0
+        val result = runCenteringLoop(frames, 1, PHYSICAL_CENTERING_POLICY, { 100 }, { _, _, _ -> }) { _, _, _, _ ->
+            attempts++
+            CenteringStepResult.Stopped(CenteringStop.TARGET_LOST)
+        }
+        assertEquals(CenteringStop.TARGET_LOST, result)
+        assertEquals(1, attempts)
+        assertEquals(2L, frames.receive().frameId)
+    }
+
+    @Test fun trackingFollowWaitsThroughLossAndContinuesBeyondFiveProductiveSteps() = runTest {
+        val frames = Channel<TargetSignal>(16)
+        val commands = mutableListOf<Int>()
+        val holds = mutableListOf<CenteringStop>()
+        val policy = PHYSICAL_CENTERING_POLICY.copy(waitOnLoss = true, progressGuard = true, frameTimeoutMs = 10_000)
+        val job = async {
+            runCenteringLoop(frames, 1, policy, { 1_000 }, { _, _, _ -> }, { holds += it }) { step, _, frame, _ ->
+                commands += step
+                CenteringStepResult.Completed(frame.dispatchNs + 1)
+            }
+        }
+        suspend fun send(id: Long, x: Int?) { frames.send(frame(id, id * 10, id * 10 + 1, x)); runCurrent() }
+        send(1, 50)
+        send(2, null)
+        listOf(95, 91, 87, 83, 79, 75, 71).forEachIndexed { index, x -> send(index + 3L, x) }
+        send(10, 50)
+        assertEquals(listOf(CenteringStop.CENTERED, CenteringStop.TARGET_LOST, CenteringStop.CENTERED), holds)
+        assertEquals((1..7).toList(), commands)
+        job.cancel()
+    }
+
+    @Test fun trackingFollowStopsAfterFiveUnproductiveCorrections() = runTest {
+        val frames = Channel<TargetSignal>(12)
+        repeat(8) { frames.send(frame(it + 1L, 10L * (it + 1), 10L * (it + 1) + 1, 80)) }
+        var commands = 0
+        val policy = PHYSICAL_CENTERING_POLICY.copy(waitOnLoss = true, progressGuard = true)
+        val result = runCenteringLoop(frames, 1, policy, { 1_000 }, { _, _, _ -> }) { _, _, frame, _ ->
+            commands++
+            CenteringStepResult.Completed(frame.dispatchNs + 1)
+        }
+        assertEquals(CenteringStop.STEP_LIMIT, result)
+        assertEquals(5, commands)
+    }
+
+    @Test fun longLossResetsProgressEvenWithoutALossFrame() = runTest {
+        val frames = Channel<TargetSignal>(16)
+        val commands = mutableListOf<Int>()
+        val holds = mutableListOf<CenteringStop>()
+        val policy = PHYSICAL_CENTERING_POLICY.copy(waitOnLoss = true, progressGuard = true, frameTimeoutMs = 250)
+        val job = async {
+            runCenteringLoop(frames, 1, policy, { 1_000 }, { _, _, _ -> }, { holds += it }) { step, _, frame, _ ->
+                commands += step
+                CenteringStepResult.Completed(frame.dispatchNs + 1)
+            }
+        }
+        suspend fun send(id: Long) { frames.send(frame(id, id * 10, id * 10 + 1, 80)); runCurrent() }
+        repeat(4) { send(it + 1L) }
+        advanceTimeBy(1_000); runCurrent()
+        send(5); send(6)
+        assertTrue(holds.contains(CenteringStop.TARGET_LOST))
+        assertEquals((1..6).toList(), commands)
+        job.cancel()
+    }
+
+    @Test fun recoveredRevisionResetsProgressWhenLossWasConflated() = runTest {
+        val frames = Channel<TargetSignal>(Channel.CONFLATED)
+        val revisions = mutableMapOf<TargetSignal, Long>()
+        var revision = 0L
+        val commands = mutableListOf<Int>()
+        val policy = PHYSICAL_CENTERING_POLICY.copy(waitOnLoss = true, progressGuard = true, frameTimeoutMs = 10_000)
+        val job = async {
+            runCenteringLoop(frames, 1, policy, { 1_000 }, { _, _, _ -> },
+                lossRevision = { revisions[it] }, currentLossRevision = { revision }) { step, _, frame, _ ->
+                commands += step
+                CenteringStepResult.Completed(frame.dispatchNs + 1)
+            }
+        }
+        suspend fun send(id: Long) {
+            val signal = frame(id, id * 10, id * 10 + 1, 80)
+            revisions[signal] = revision
+            frames.send(signal)
+            runCurrent()
+        }
+        repeat(4) { send(it + 1L) }
+        revision++
+        send(5); send(6)
+        assertEquals((1..6).toList(), commands)
+        job.cancel()
+    }
+
+    @Test fun trackingAdmissionRejectsSelectedFrameFromBeforeRecovery() {
+        val latest = frame(4, 40, 41, 80)
+        assertTrue(!trackingAdmissionValid(0, 1, 1, 100, latest, 1, 50))
+        assertTrue(!trackingAdmissionValid(1, 0, 1, 100, latest, 1, 50))
+        assertTrue(!trackingAdmissionValid(1, 1, 1, 50, latest, 1, 50))
+        assertTrue(trackingAdmissionValid(1, 1, 1, 100, latest, 1, 50))
+    }
+
+    @Test fun lossDuringStepLimitCheckDoesNotStopRecoveredSession() = runTest {
+        val frames = Channel<TargetSignal>(12)
+        val commands = mutableListOf<Int>()
+        var revision = 0L
+        val revisions = mutableMapOf<TargetSignal, Long>()
+        val policy = PHYSICAL_CENTERING_POLICY.copy(waitOnLoss = true, progressGuard = true, frameTimeoutMs = 10_000)
+        val job = async {
+            runCenteringLoop(frames, 1, policy, { 1_000 }, { _, _, _ -> },
+                lossRevision = { revisions[it] }, currentLossRevision = { revision },
+                mayStopForStepLimit = { _, _ -> revision++; false }) { step, _, frame, _ ->
+                commands += step
+                CenteringStepResult.Completed(frame.dispatchNs + 1)
+            }
+        }
+        suspend fun send(id: Long) {
+            val signal = frame(id, id * 10, id * 10 + 1, 80)
+            revisions[signal] = revision
+            frames.send(signal); runCurrent()
+        }
+        repeat(5) { send(it + 1L) }
+        send(6)
+        assertEquals((1..5).toList(), commands)
+        assertTrue(job.isActive)
+        job.cancel()
     }
 
     @Test fun acknowledgesOnlyMeasuredMovementInTheRequestedDirectionWithStableYaw() {

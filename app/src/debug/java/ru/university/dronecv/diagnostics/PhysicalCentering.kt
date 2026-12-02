@@ -40,6 +40,13 @@ internal data class PhysicalStepUi(
 
 internal data class CenteringRejection(val frame: TargetSignal, val result: CenteringStepResult)
 
+internal fun trackingAdmissionValid(
+    selectedRevision: Long?, latestRevision: Long?, currentRevision: Long,
+    latestDeadlineNs: Long?, latest: TargetSignal, afterNs: Long, nowNs: Long,
+): Boolean = selectedRevision != null && selectedRevision == currentRevision &&
+    latestRevision == currentRevision && (latestDeadlineNs ?: 0L) > nowNs &&
+    latest.centeringIssue(afterNs, nowNs, 250) == null
+
 internal fun checkCenteringAdmission(
     selected: TargetSignal,
     latest: TargetSignal,

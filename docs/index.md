@@ -50,3 +50,5 @@
 Обновляйте канонический раздел в том же PR, что меняет поведение. Триггеры обновления и review находятся в [CONTRIBUTING](../CONTRIBUTING.md). Приложенный внутренний [STD-DOC-001](standards/std-doc-001.md) не является ГОСТ или ISO.
 
 Локальные debug-эксперименты: [один поворот DJI по рамке YOLO](guides/one-turn-yolo.md) и [чтение углов и ручной поворот DJI через USB](guides/read-dji-attitude-vivo.md).
+
+Для разработки транспорта сохранён [разбор остановок CENTER и вариантов восстановления WeAct/SLCAN](development/weact-slcan-recovery.md).

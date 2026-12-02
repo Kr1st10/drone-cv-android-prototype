@@ -56,7 +56,7 @@ internal fun DiagnosticPanel(
             modifier = Modifier.fillMaxWidth().testTag("diagnostic-start")) { Text("Начать сессию") }
         Text("Для записи запустите детекцию и дождитесь кадра.", style = MaterialTheme.typography.bodySmall)
     }
-    DjiAttitudePanel()
+    DjiAttitudePanel(controller = controller.takeIf { dryRunAvailable }, frames = model.frames.takeIf { dryRunAvailable })
     CenteringSimulationPanel(controller, liveReady && !dryRunAvailable)
 }
 

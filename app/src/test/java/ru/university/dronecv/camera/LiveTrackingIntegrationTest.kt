@@ -133,6 +133,41 @@ class LiveTrackingIntegrationTest {
         }
     }
 
+    @Test fun `simulation observes tracking publications and source invalidation`() {
+        val fixture = Fixture()
+        fixture.start()
+        fixture.acquire()
+        val signals = mutableListOf<TrackingSignal?>()
+        var invalidated = false
+        val observation = checkNotNull(fixture.controller.observeSimulation(
+            yolo = { error("Tracking mode must not publish YOLO signals to the simulator") },
+            lk = { signals += it }, onInvalidated = { invalidated = true }))
+        assertTrue(observation.first.tracking)
+        fixture.frame(99)
+        fixture.vision.drain()
+        assertTrue(signals.any { it?.kind == TrackingSampleKind.FRAME })
+        assertEquals(fixture.controller.state.value.tracking, signals.last())
+        fixture.controller.newSource()
+        assertTrue(invalidated)
+        assertFalse(fixture.controller.withSimulationSource(observation.first) {})
+        observation.second.close()
+        fixture.controller.close()
+    }
+
+    @Test fun `simulation tracking subscription is cancelled by stop and mode change`() {
+        val fixture = Fixture()
+        fixture.start()
+        fixture.acquire()
+        var invalidated = false
+        val observation = checkNotNull(fixture.controller.observeSimulation({}, {}, { invalidated = true }))
+        fixture.controller.configure(false, .5f)
+        assertTrue(invalidated)
+        assertTrue(fixture.controller.setTrackingEnabled(false))
+        assertFalse(fixture.controller.withSimulationSource(observation.first) {})
+        observation.second.close()
+        fixture.controller.close()
+    }
+
     @Test fun `initialization refusal releases tracker and next request succeeds without a restart`() {
         for (why in listOf(TrackingFailure.INSUFFICIENT_POINTS, TrackingFailure.UNKNOWN)) {
             val f = Fixture(trackingCapacity = 1)

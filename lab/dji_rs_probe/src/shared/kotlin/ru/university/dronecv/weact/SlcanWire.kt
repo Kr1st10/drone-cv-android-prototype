@@ -29,12 +29,12 @@ internal data class ClassicCanFrame(val id: Int, val data: ByteArray) {
 
     companion object {
         fun parse(line: String): ClassicCanFrame {
-            if (!line.startsWith('t') || line.length < 5) throw IOException("Invalid SLCAN data frame")
+            if (!line.startsWith('t') || line.length < 5) throw SlcanInvalidCanFrame()
             val id = line.substring(1, 4).takeIf { it.all { it.isAsciiHexDigit() } }?.toInt(16)
             val size = line[4].digitToIntOrNull()
             if (id == null || id !in 0..0x7FF || size == null || size !in 0..CLASSIC_CAN_BYTES ||
                 line.length != 5 + size * 2 || !line.substring(5).all { it.isAsciiHexDigit() }
-            ) throw IOException("Invalid SLCAN data frame")
+            ) throw SlcanInvalidCanFrame()
             val data = ByteArray(size) { index ->
                 val offset = 5 + index * 2
                 ((line[offset].digitToInt(16) shl 4) or line[offset + 1].digitToInt(16)).toByte()
@@ -54,6 +54,7 @@ internal sealed interface SlcanEvent {
 
 internal class SlcanCommandRejected(command: Char) : IOException("WeAct rejected SLCAN command $command")
 internal class SlcanAckTimeout(command: Char) : SocketTimeoutException("WeAct did not acknowledge SLCAN command $command")
+internal class SlcanInvalidCanFrame : IOException("Invalid SLCAN data frame")
 
 internal class SlcanWire(private val serial: SerialIo, private val nowNs: () -> Long) {
     private val line = StringBuilder()
@@ -61,12 +62,20 @@ internal class SlcanWire(private val serial: SerialIo, private val nowNs: () -> 
     private var offset = 0
 
     /** One USB read can contain part of a line, an acknowledgement, and several frame lines. */
-    fun next(deadline: Long): SlcanEvent? {
+    fun next(deadline: Long, bufferedOnly: Boolean = false, pollAvailable: Boolean = false): SlcanEvent? = try {
+        nextEvent(deadline, bufferedOnly, pollAvailable)
+    } catch (error: IOException) {
+        serial.traceEvent("parse_or_read_error", error.message)
+        throw error
+    }
+
+    private fun nextEvent(deadline: Long, bufferedOnly: Boolean, pollAvailable: Boolean): SlcanEvent? {
         while (deadline - nowNs() > 0) {
             if (offset == chunk.size) {
+                if (bufferedOnly) return null
                 val remaining = deadline - nowNs()
                 if (remaining <= 0) return null
-                chunk = serial.read(remaining) ?: return null
+                chunk = (if (pollAvailable) serial.pollAvailable(remaining) else serial.read(remaining)) ?: return null
                 offset = 0
                 if (chunk.isEmpty() || deadline - nowNs() <= 0) return null
             }

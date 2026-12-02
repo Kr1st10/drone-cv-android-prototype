@@ -69,6 +69,20 @@ class WeActUsbTest {
         assertTrue(cancelled.isCompleted)
     }
 
+    @Test fun preparationObtainsPermissionWithoutOpeningPortAndKeepsSelection() = runBlocking {
+        val original = Device("001", "original")
+        var devices = listOf(original)
+        val prepared = WeActUsb { devices }.prepare()
+        assertEquals(1, original.permissionRequests)
+        assertEquals(0, original.opens)
+        prepared.openInitial().use { assertSame(original.port, it) }
+        assertEquals(1, original.opens)
+        val returned = Device("009", "original")
+        devices = listOf(returned)
+        prepared.reopenAfterDetach().use { assertSame(returned.port, it) }
+        assertEquals(1, returned.opens)
+    }
+
     @Test fun skipsKnownPeerAndMatchesSerialAfterPermissionOnNewDeviceName() {
         val original = Device("001", "original")
         val other = Device("002", "other")

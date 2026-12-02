@@ -154,7 +154,7 @@ internal fun CameraPreview(
             onDispose { }
         } else {
             Log.d("CameraPreview", "Bind viewport=${viewSize.width}x${viewSize.height}, rotation=$rotation")
-            controller.configure(false, currentConfidence)
+            controller.configure(false, currentConfidence, "camera_rebind")
             bound = false
             cameraBlocked = false
             probe.loading = true
@@ -222,7 +222,7 @@ internal fun CameraPreview(
             fun recover(e: Throwable) {
                 if (disposed || probe.selectionEpoch != selectionEpoch || recovering) return
                 recovering = true
-                controller.configure(false, currentConfidence)
+                controller.configure(false, currentConfidence, "camera_rebind")
                 probe.loading = false
                 if (selectedPhysical != null || selectedZoom != 1f) {
                     probe.warning = "Выбранная камера или зум недоступны: ${e.message}. Возврат к 1×."
@@ -295,7 +295,7 @@ internal fun CameraPreview(
                 disposed = true
                 bound = false
                 if (boundAnalysis === analysis) boundAnalysis = null
-                controller.configure(false, currentConfidence)
+                controller.configure(false, currentConfidence, "camera_rebind")
                 analysis.clearAnalyzer()
                 camera?.cameraInfo?.cameraState?.removeObserver(cameraObserver)
                 camera?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
@@ -326,7 +326,7 @@ internal fun CameraPreview(
                 }
             }
             onDispose {
-                controller.configure(false, currentConfidence)
+                controller.configure(false, currentConfidence, "camera_rebind")
                 analysis.clearAnalyzer()
             }
         } else {
@@ -334,7 +334,7 @@ internal fun CameraPreview(
         }
     }
     SideEffect {
-        controller.configure(active, confidence)
+        controller.syncCameraPreview(active, confidence)
     }
     AndroidView(factory = { previewView }, modifier = modifier)
 }

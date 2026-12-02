@@ -11,6 +11,7 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import java.io.IOException
@@ -22,14 +23,29 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import ru.university.dronecv.weact.SerialIo
+import ru.university.dronecv.weact.UsbTrace
+import ru.university.dronecv.weact.UsbTraceContext
+import ru.university.dronecv.weact.UsbTraceEntry
+
+internal object AndroidWeActTrace {
+    val buffer = UsbTrace()
+    fun event(kind: String, detail: String? = null) {
+        val now = System.nanoTime()
+        buffer.add(UsbTraceEntry(now, now, kind, UsbTraceContext(), detail = detail))
+    }
+}
 
 internal class AndroidWeActUsb(private val context: Context) {
-    suspend fun open(): WeActConnection {
+    suspend fun open(): WeActConnection = adapter().open()
+
+    suspend fun prepare(): PreparedWeAct = adapter().prepare()
+
+    private fun adapter(): WeActUsb {
         val usb = context.getSystemService(UsbManager::class.java)
             ?: throw WeActUsbException(WeActUsbIssue.ABSENT)
         return WeActUsb {
             usb.deviceList.values.filter(::isWeAct).map { Device(usb, it) }
-        }.open()
+        }
     }
 
     private inner class Device(private val usb: UsbManager, private val device: UsbDevice) : WeActUsbDevice {
@@ -54,6 +70,7 @@ internal class AndroidWeActUsb(private val context: Context) {
     private fun openPort(usb: UsbManager, device: UsbDevice, observeAttachedCount: ((Int) -> Unit)?): SerialIo {
         usb.checkAttached(device, observeAttachedCount)
         val port = CdcPort.find(device)
+        Log.i("DjiCentering", "usb_open address=${device.deviceName}")
         val connection = try {
             usb.openDevice(device)
         } catch (error: SecurityException) {
@@ -164,6 +181,7 @@ private class AndroidUsbSerialIo(
     private val observeAttachedCount: ((Int) -> Unit)?,
 ) : SerialIo {
     private val readBuffer = ByteArray(port.input.maxPacketSize)
+    private var traceContext = UsbTraceContext()
     private var controlClaimed = false
     private var dataClaimed = false
 
@@ -190,13 +208,27 @@ private class AndroidUsbSerialIo(
         while (true) {
             checkInterrupted()
             val remaining = deadline - System.nanoTime()
-            if (remaining <= 0) return null
-            val count = connection.bulkTransfer(port.input, readBuffer, readBuffer.size,
-                remaining.toUsbMillis().coerceAtMost(100))
+            if (remaining <= 0) {
+                traceEvent("read_timeout")
+                return null
+            }
+            val started = System.nanoTime()
+            val count = try {
+                connection.bulkTransfer(port.input, readBuffer, readBuffer.size,
+                    remaining.toUsbMillis().coerceAtMost(100))
+            } catch (error: RuntimeException) {
+                AndroidWeActTrace.buffer.add(UsbTraceEntry(started, System.nanoTime(), "in_error", traceContext,
+                    readBuffer.size, detail = error.javaClass.simpleName))
+                throw error
+            }
+            AndroidWeActTrace.buffer.add(UsbTraceEntry(started, System.nanoTime(), "in", traceContext,
+                readBuffer.size, count, if (count > 0) readBuffer.copyOf(count) else byteArrayOf()))
             if (count > 0) return readBuffer.copyOf(count)
             usb.checkAttached(device, observeAttachedCount)
         }
     }
+
+    override fun pollAvailable(timeoutNs: Long): ByteArray? = read(minOf(timeoutNs, 1_000_000L))
 
     override fun write(bytes: ByteArray, timeoutNs: Long) {
         if (observeAttachedCount != null) {
@@ -208,8 +240,20 @@ private class AndroidUsbSerialIo(
         while (sent < bytes.size) {
             checkInterrupted()
             val remaining = deadline - System.nanoTime()
-            if (remaining <= 0) throw SocketTimeoutException("WeAct USB write timed out")
-            val count = connection.bulkTransfer(port.output, bytes, sent, bytes.size - sent, remaining.toUsbMillis())
+            if (remaining <= 0) {
+                traceEvent("write_timeout")
+                throw SocketTimeoutException("WeAct USB write timed out")
+            }
+            val started = System.nanoTime()
+            val count = try {
+                connection.bulkTransfer(port.output, bytes, sent, bytes.size - sent, remaining.toUsbMillis())
+            } catch (error: RuntimeException) {
+                AndroidWeActTrace.buffer.add(UsbTraceEntry(started, System.nanoTime(), "out_error", traceContext,
+                    bytes.size - sent, detail = error.javaClass.simpleName))
+                throw error
+            }
+            AndroidWeActTrace.buffer.add(UsbTraceEntry(started, System.nanoTime(), "out", traceContext,
+                bytes.size - sent, count, if (count > 0) bytes.copyOfRange(sent, sent + count) else byteArrayOf()))
             if (count <= 0) {
                 usb.checkAttached(device, observeAttachedCount)
                 throw IOException("WeAct USB write failed")
@@ -225,6 +269,15 @@ private class AndroidUsbSerialIo(
         } finally {
             connection.close()
         }
+    }
+
+    override fun traceContext(operationId: Long?, phase: String?, fragment: Int?, djiSequence: Int?) {
+        traceContext = UsbTraceContext(operationId, phase, fragment, djiSequence)
+    }
+
+    override fun traceEvent(kind: String, detail: String?) {
+        val now = System.nanoTime()
+        AndroidWeActTrace.buffer.add(UsbTraceEntry(now, now, kind, traceContext, detail = detail))
     }
 
     private fun checkInterrupted() {

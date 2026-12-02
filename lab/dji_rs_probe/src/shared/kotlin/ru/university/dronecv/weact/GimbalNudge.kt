@@ -56,6 +56,7 @@ internal data class GimbalNudge(val axis: NudgeAxis, val positive: Boolean) {
         positionSequence: Int,
         sampleSettling: Boolean = false,
         admitPosition: () -> Unit = {},
+        recoverAttitude: (NudgeSample, NudgeAttitudeUnavailable) -> Angles? = { _, _ -> null },
         observe: (NudgeEvent) -> Unit = {},
     ): NudgeMeasurement {
         val reader = DjiRsAttitudeReader(transport, attitudeSequence, nowNs)
@@ -64,7 +65,9 @@ internal data class GimbalNudge(val axis: NudgeAxis, val positive: Boolean) {
             val exchange = reader.readOnce(timeoutNs)
             observe(NudgeEvent.Attitude(sample, exchange))
             return (exchange.outcome as? Outcome.Reply)?.value as? Angles
-                ?: throw NudgeAttitudeUnavailable(sample, exchange.outcome)
+                ?: NudgeAttitudeUnavailable(sample, exchange.outcome).let { error ->
+                    recoverAttitude(sample, error) ?: throw error
+                }
         }
 
         val before = read(NudgeSample.BEFORE)

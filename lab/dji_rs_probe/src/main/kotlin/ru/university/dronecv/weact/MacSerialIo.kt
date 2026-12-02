@@ -23,6 +23,8 @@ internal class MacSerialIo private constructor(private val port: SerialPort) : S
         return null
     }
 
+    override fun pollAvailable(timeoutNs: Long): ByteArray? = read(minOf(timeoutNs, 1_000_000L))
+
     override fun write(bytes: ByteArray, timeoutNs: Long) {
         val deadline = System.nanoTime() + timeoutNs
         var sent = 0

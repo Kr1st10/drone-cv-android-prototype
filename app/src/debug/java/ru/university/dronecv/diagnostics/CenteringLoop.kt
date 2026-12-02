@@ -29,11 +29,14 @@ internal data class CenteringPolicy(
     val stepLimit: Int,
     val stopOnInvalidFrame: Boolean = false,
     val continuous: Boolean = false,
+    val waitOnLoss: Boolean = false,
+    val progressGuard: Boolean = false,
 )
 
 internal sealed interface CenteringStepResult {
     data class Completed(val elapsedRealtimeNs: Long) : CenteringStepResult
     data class Reconsider(val firstFrameId: Long) : CenteringStepResult
+    data class RetryAfter(val elapsedRealtimeNs: Long) : CenteringStepResult
     data class Stopped(val reason: CenteringStop) : CenteringStepResult
 }
 
@@ -64,11 +67,19 @@ internal suspend fun runCenteringLoop(
     nowNs: () -> Long,
     onFrame: (TargetSignal, requiredAfterNs: Long, CenteringFrameIssue?) -> Unit,
     onHold: (CenteringStop) -> Unit = {},
+    prepareFrame: (TargetSignal, Long) -> TargetSignal = { frame, _ -> frame },
+    lossRevision: (TargetSignal) -> Long? = { null },
+    currentLossRevision: () -> Long? = { null },
+    mayStopForStepLimit: (TargetSignal, Long) -> Boolean = { _, _ -> true },
     move: suspend (step: Int, CenteringDirection, TargetSignal, requiredAfterNs: Long) -> CenteringStepResult,
 ): CenteringStop {
     var afterNs = startNs
     var completedSteps = 0
     var firstFrameId = 0L
+    var lastSteppedFrameId = 0L
+    var previousOffset: Double? = null
+    var unproductiveSteps = 0
+    var previousRevision: Long? = null
     while (true) {
         suspend fun nextFrame(): Pair<TargetSignal, CenteringFrameIssue?> {
             var frame: TargetSignal
@@ -77,34 +88,73 @@ internal suspend fun runCenteringLoop(
                 do {
                     frame = frames.receive()
                     currentCoroutineContext().ensureActive()
-                } while (frame.frameId < firstFrameId)
+                } while (frame.frameId < firstFrameId || frame.frameId <= lastSteppedFrameId)
                 issue = frame.centeringIssue(afterNs, nowNs(), policy.maxFrameAgeMs)
+                if (issue == null) frame = prepareFrame(frame, nowNs())
                 onFrame(frame, afterNs, issue)
             } while (issue != null && (!policy.stopOnInvalidFrame || issue.stop == null))
             return frame to issue
         }
-        val (frame, issue) = if (policy.continuous) nextFrame()
+        val received = if (policy.waitOnLoss) withTimeoutOrNull(policy.frameTimeoutMs) { nextFrame() }
+            else if (policy.continuous) nextFrame()
             else withTimeoutOrNull(policy.frameTimeoutMs) { nextFrame() } ?: return CenteringStop.FRAME_TIMEOUT
+        if (received == null) {
+            previousOffset = null
+            unproductiveSteps = 0
+            onHold(CenteringStop.TARGET_LOST)
+            continue
+        }
+        val (frame, issue) = received
         issue?.stop?.let { return it }
+        val revision = lossRevision(frame)
+        val currentRevision = currentLossRevision()
+        if (currentRevision != null && revision != currentRevision) {
+            previousOffset = null
+            unproductiveSteps = 0
+            onHold(CenteringStop.TARGET_LOST)
+            continue
+        }
+        if (revision != previousRevision) {
+            previousOffset = null
+            unproductiveSteps = 0
+            previousRevision = revision
+        }
         val offset = frame.horizontalOffsetPercent
         val hold = if (offset == null) CenteringStop.TARGET_LOST else if (offset.centeringDirection() == null) CenteringStop.CENTERED else null
         if (hold != null) {
-            if (!policy.continuous) return hold
-            if (hold == CenteringStop.CENTERED) completedSteps = 0
+            if (!policy.continuous || (hold == CenteringStop.TARGET_LOST && !policy.waitOnLoss)) return hold
+            if (hold == CenteringStop.CENTERED && !policy.progressGuard) completedSteps = 0
+            if (hold == CenteringStop.TARGET_LOST || hold == CenteringStop.CENTERED) { previousOffset = null; unproductiveSteps = 0 }
             onHold(hold)
             continue
         }
         val direction = checkNotNull(offset).centeringDirection()!!
-        if (completedSteps >= policy.stepLimit) return CenteringStop.STEP_LIMIT
+        val nextUnproductive = previousOffset?.let { if (abs(offset) >= it - 1.0) unproductiveSteps + 1 else 0 } ?: 0
+        if (policy.progressGuard) {
+            if (nextUnproductive >= policy.stepLimit) {
+                if (mayStopForStepLimit(frame, afterNs)) return CenteringStop.STEP_LIMIT
+                previousOffset = null
+                unproductiveSteps = 0
+                onHold(CenteringStop.TARGET_LOST)
+                continue
+            }
+        } else if (completedSteps >= policy.stepLimit) return CenteringStop.STEP_LIMIT
 
         when (val result = move(completedSteps + 1, direction, frame, afterNs)) {
             is CenteringStepResult.Stopped -> {
-                if (!policy.continuous || result.reason !in setOf(CenteringStop.CENTERED, CenteringStop.TARGET_LOST)) return result.reason
-                if (result.reason == CenteringStop.CENTERED) completedSteps = 0
+                if (!policy.continuous || (result.reason != CenteringStop.CENTERED &&
+                        !(policy.waitOnLoss && result.reason == CenteringStop.TARGET_LOST))) return result.reason
+                if (result.reason == CenteringStop.CENTERED && !policy.progressGuard) completedSteps = 0
+                previousOffset = null
+                unproductiveSteps = 0
                 onHold(result.reason)
             }
             is CenteringStepResult.Reconsider -> firstFrameId = result.firstFrameId
+            is CenteringStepResult.RetryAfter -> afterNs = result.elapsedRealtimeNs
             is CenteringStepResult.Completed -> {
+                previousOffset = abs(offset)
+                unproductiveSteps = nextUnproductive
+                lastSteppedFrameId = frame.frameId
                 afterNs = result.elapsedRealtimeNs
                 completedSteps++
             }

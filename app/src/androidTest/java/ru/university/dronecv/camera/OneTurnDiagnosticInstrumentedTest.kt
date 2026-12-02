@@ -116,7 +116,7 @@ class OneTurnDiagnosticInstrumentedTest {
         checkNotNull(submitFrame(640, 480) { it.fill(Color.BLACK) }.signal) {
             "Warm-up frame did not publish: ${controller.state.value.error}"
         }
-        armButton().assertIsNotEnabled()
+        armButton().assertDoesNotExist()
         compose.onNodeWithTag("diagnostic-start").performScrollTo().performClick()
         compose.waitUntil(10_000) { diagnostics.ui.value.recording }
     }
@@ -159,7 +159,7 @@ class OneTurnDiagnosticInstrumentedTest {
 
         assertTrue(simulator.requests.isEmpty())
         assertEquals(OneTurnPhase.ARMED, turn.state.value.phase)
-        armButton().assertIsNotEnabled()
+        armButton().assertDoesNotExist()
         val rows = finishDiagnostics()
         assertEquals(
             listOf("armed", "not_right_of_dead_zone", "no_target", "before_arm", "invalidated"),
@@ -175,7 +175,7 @@ class OneTurnDiagnosticInstrumentedTest {
         val first = awaitRequest(1, firstId, publishFrame(rightBox))
         publishFrame(rightBox)
         publishFrame(rightBox)
-        armButton().assertIsNotEnabled()
+        armButton().assertDoesNotExist()
         compose.onNodeWithTag("diagnostic-stop").performScrollTo().assertIsNotEnabled()
         assertEquals(1, simulator.requests.size)
 
@@ -307,7 +307,7 @@ class OneTurnDiagnosticInstrumentedTest {
     private fun armButton() = compose.onNodeWithTag("one-turn-arm")
 
     private fun arm(): String {
-        armButton().performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { controller.withActiveYoloSource { turn.arm(it, diagnostics.frames) } }
         assertEquals(OneTurnPhase.ARMED, turn.state.value.phase)
         return checkNotNull(turn.state.value.attemptId)
     }
@@ -327,13 +327,10 @@ class OneTurnDiagnosticInstrumentedTest {
     }
 
     private fun expectResult(request: OneTurnRequest, reply: OneTurnReply) {
-        val label = "${reply.message} · ожидание нового нажатия"
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("one-turn-status").performScrollTo()
-        compose.onNodeWithText(label).assertIsDisplayed()
+        compose.waitUntil(10_000) { turn.state.value.phase == OneTurnPhase.IDLE }
         assertEquals(request.attemptId, turn.state.value.attemptId)
         assertEquals(OneTurnPhase.IDLE, turn.state.value.phase)
-        armButton().assertIsEnabled()
+        armButton().assertDoesNotExist()
     }
 
     private fun newDiagnosticJournal() = archive.inventory().entries.singleOrNull {

@@ -187,8 +187,7 @@ internal fun LiveControls(
         ) {
             Text(if (running) "Остановить детекцию" else "Начать детекцию")
         }
-        PhysicalCenteringControls(controller, running && state.phase == LivePhase.RUNNING &&
-            motionUi.mode == "yolo" && !threadState.switching)
+        PhysicalCenteringControls(controller, running && state.phase == LivePhase.RUNNING && !threadState.switching)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CameraSection.entries.forEach { item ->
                 val expanded = section == item
@@ -311,11 +310,9 @@ private fun CameraDiagnostics(
     oneTurn: OneTurnViewModel,
     onCameraChange: (Float, String?) -> Unit,
 ) {
-    val diagnosticUi by diagnostics.ui.collectAsStateWithLifecycle()
     val turnState by oneTurn.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val motion = motionModel.journal
     val motionUi by motion.ui.collectAsStateWithLifecycle()
-    val mode = motionUi.mode
     val motionStarting by motionModel.starting.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val motionStartIssue by motionModel.issue.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
@@ -333,22 +330,6 @@ private fun CameraDiagnostics(
         stopAllowed = turnState.phase != OneTurnPhase.SENDING) { dryRun ->
         diagnostics.start(confidence, threadState.threads, state.completedFrames, dryRun = dryRun,
             activate = { start -> controller.startDiagnostics(cameraContext(probe), start) })
-    }
-    if (BuildConfig.DEBUG) {
-        Text("Пробный поворот DJI · один шаг вправо 3°", style = MaterialTheme.typography.titleSmall)
-        Button(onClick = { controller.withActiveYoloSource { source -> oneTurn.arm(source, diagnostics.frames) } },
-            enabled = oneTurn.configured && running && state.phase == LivePhase.RUNNING &&
-                !threadState.switching && mode == "yolo" && diagnosticUi.recording &&
-                turnState.phase == OneTurnPhase.IDLE,
-            modifier = Modifier.fillMaxWidth().testTag("one-turn-arm")) { Text("Разрешить один поворот") }
-        Text(turnState.message, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.testTag("one-turn-status"))
-        if (turnState.phase == OneTurnPhase.ARMED) {
-            Button(onClick = oneTurn.controller::invalidate, modifier = Modifier.fillMaxWidth()) { Text("Снять разрешение") }
-        }
-        Text(if (!oneTurn.configured) "Тестовый канал не настроен в этой сборке"
-            else "Нужны A: YOLO и запись диагностики. Новый кадр справа, возраст до 2,5 с. После запроса повторов нет.",
-            style = MaterialTheme.typography.bodySmall)
     }
     if (probe.physicalIds.isEmpty()) Text("Прямой выбор физической камеры не доступен или не раскрыт API.", style = MaterialTheme.typography.bodySmall)
     else {

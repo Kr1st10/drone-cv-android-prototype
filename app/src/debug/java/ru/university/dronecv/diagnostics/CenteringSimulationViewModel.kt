@@ -24,6 +24,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import ru.university.dronecv.camera.LiveController
 import ru.university.dronecv.camera.TargetSignal
+import ru.university.dronecv.camera.TargetStatus
+import ru.university.dronecv.camera.TrackingSignal
+import ru.university.dronecv.tracking.VisualPhase
+import ru.university.dronecv.tracking.ClassConfirmation
+import ru.university.dronecv.tracking.confirmationDeadlineNs
+import java.util.Collections
+import java.util.IdentityHashMap
 import ru.university.dronecv.journals.JournalArchives
 import ru.university.dronecv.journals.JournalKind
 import ru.university.dronecv.timeline.TimelineWriter
@@ -88,8 +95,21 @@ internal class CenteringSimulationViewModel(
     private suspend fun runSession(controller: LiveController<*>, session: Long, startNs: Long) {
         val sessionJob = checkNotNull(currentCoroutineContext()[Job])
         val frames = Channel<TargetSignal>(Channel.CONFLATED)
-        val observation = controller.observeActiveYolo(
-            onSignal = { frames.trySend(it) },
+        val deadlines = Collections.synchronizedMap(IdentityHashMap<TargetSignal, Long>())
+        val observation = controller.observeSimulation(
+            yolo = { frames.trySend(it) },
+            lk = { signal ->
+                if (signal?.observation?.phase == VisualPhase.LOST) {
+                    sessionJob.cancel(TrackLost())
+                } else if (signal != null) {
+                    val (frame, deadline) = simulationFrame(signal)
+                    synchronized(deadlines) {
+                        if (deadlines.size > 32) deadlines.clear()
+                        deadlines[frame] = deadline
+                    }
+                    frames.trySend(frame)
+                }
+            },
             onInvalidated = { sessionJob.cancel(SourceChanged()) },
         )
         var reason = CenteringStop.STOPPED
@@ -107,11 +127,14 @@ internal class CenteringSimulationViewModel(
                 .put("start_ns", startNs.toString())
                 .put("dead_zone_percent", SIMULATION_DEAD_ZONE_PERCENT)
                 .put("step_limit", scenario.stepLimit)
-                .put("target_source", "yolo")
-                .put("max_frame_age_ms", FRAME_AGE_MS)
+                .put("target_source", if (observation.first.tracking) "yolo_lk" else "yolo")
+                .put("max_frame_age_ms", if (observation.first.tracking) 250L else FRAME_AGE_MS)
                 .toString(), startNs)
             currentCoroutineContext().ensureActive()
-            reason = simulate(controller, frames, writer, startNs)
+            reason = simulate(controller, observation.first, frames, writer, startNs, deadlines)
+        } catch (_: TrackLost) {
+            reason = CenteringStop.TARGET_LOST
+            mutableUi.update { it.copy(offsetPercent = null) }
         } catch (_: SourceChanged) {
             reason = CenteringStop.SOURCE_CHANGED
         } catch (cancelled: CancellationException) {
@@ -120,7 +143,7 @@ internal class CenteringSimulationViewModel(
             Log.w("CenteringSimulation", "Simulation session failed", error)
             reason = CenteringStop.ERROR
         } finally {
-            observation?.close()
+            observation?.second?.close()
             frames.cancel()
             val stopNs = SystemClock.elapsedRealtimeNanos()
             val finalState = mutableUi.value
@@ -152,14 +175,17 @@ internal class CenteringSimulationViewModel(
 
     private suspend fun simulate(
         controller: LiveController<*>,
+        source: LiveController.SimulationSource,
         frames: Channel<TargetSignal>,
         writer: TimelineWriter,
         startNs: Long,
+        deadlines: MutableMap<TargetSignal, Long>,
     ): CenteringStop {
         val context = currentCoroutineContext()
         val simulator = VirtualDji(scenario.stepDelayMs)
+        var confirmationDeadline = Long.MAX_VALUE
         return runCenteringLoop(
-            frames, startNs, CenteringPolicy(FRAME_AGE_MS, FRAME_TIMEOUT_MS, scenario.stepLimit),
+            frames, startNs, CenteringPolicy(if (source.tracking) 250L else FRAME_AGE_MS, FRAME_TIMEOUT_MS, scenario.stepLimit),
             SystemClock::elapsedRealtimeNanos,
             onFrame = { frame, afterNs, issue ->
                 if (issue == null) {
@@ -171,18 +197,29 @@ internal class CenteringSimulationViewModel(
                         .put("required_after_ns", afterNs.toString()).toString())
                 }
             },
+            prepareFrame = { frame, now ->
+                confirmationDeadline = if (source.tracking) deadlines.remove(frame) ?: Long.MIN_VALUE else Long.MAX_VALUE
+                if (confirmationDeadline > now) frame
+                else frame.copy(status = TargetStatus.NO_TARGET, center = null, confidence = null)
+            },
         ) { step, direction, frame, _ ->
-            val requested = controller.withActiveYoloSource {
+            var eligible = false
+            val requested = controller.withSimulationSource(source) {
                 context.ensureActive()
+                val now = SystemClock.elapsedRealtimeNanos()
+                eligible = now < confirmationDeadline && frame.centeringIssue(
+                    startNs, now, if (source.tracking) 250L else FRAME_AGE_MS) == null
+                if (!eligible) return@withSimulationSource
                 writer.record(EVENT_TYPE, frame.event("step_requested").put("step", step)
                     .put("direction", direction.code).toString())
                 mutableUi.update { it.copy(phase = CenteringSimulationPhase.STEPPING) }
             }
             if (!requested) return@runCenteringLoop CenteringStepResult.Stopped(CenteringStop.SOURCE_CHANGED)
+            if (!eligible) return@runCenteringLoop CenteringStepResult.Stopped(CenteringStop.TARGET_LOST)
 
             val reply = withTimeoutOrNull(scenario.stepTimeoutMs) { simulator.step(direction) }
                 ?: return@runCenteringLoop CenteringStepResult.Stopped(CenteringStop.STEP_TIMEOUT)
-            val acknowledged = controller.withActiveYoloSource {
+            val acknowledged = controller.withSimulationSource(source) {
                 context.ensureActive()
                 writer.record(EVENT_TYPE, simulationEvent("step_completed").put("step", step)
                     .put("completed_ns", reply.completedNs.toString())
@@ -194,6 +231,7 @@ internal class CenteringSimulationViewModel(
         }
     }
 
+    private class TrackLost : CancellationException()
     private class SourceChanged : CancellationException()
 }
 
@@ -218,4 +256,20 @@ private class VirtualDji(private val stepDelayMs: Long) {
         position += if (direction == CenteringDirection.RIGHT) 1 else -1
         return Reply(SystemClock.elapsedRealtimeNanos(), position)
     }
+}
+
+internal fun simulationFrame(signal: TrackingSignal, confirmationTtlNs: Long = 1_000_000_000L): Pair<TargetSignal, Long> {
+    val o = signal.observation
+    val confirmation = o.lastYoloStamp
+    val validClass = o.classification == ClassConfirmation.CONFIRMED || o.classification == ClassConfirmation.MISSED
+    val validKey = o.lastYoloKey?.let { it.generation == o.key.generation && it.source == o.key.source } == true
+    val deadline = if (validClass && validKey && confirmation != null &&
+        confirmation.analyzerEntryNs <= o.stamp.analyzerEntryNs && confirmation.timingIssue(signal.dispatchNs) == null)
+        confirmationDeadlineNs(confirmation, confirmationTtlNs) else Long.MIN_VALUE
+    val center = signal.center.takeIf { o.phase == VisualPhase.TRACKING && o.estimate != null && deadline > signal.dispatchNs }
+    val confidence = o.lastYoloConfidence.takeIf { center != null }
+    val usableCenter = center.takeIf { confidence != null }
+    return TargetSignal(o.key.sequence, o.key.source, o.stamp, signal.dispatchNs, signal.width, signal.height,
+        if (usableCenter == null) TargetStatus.NO_TARGET else TargetStatus.DETECTED,
+        usableCenter, confidence.takeIf { usableCenter != null }) to deadline
 }

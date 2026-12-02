@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.Locale
 import ru.university.dronecv.camera.LiveController
@@ -25,13 +26,14 @@ internal fun PhysicalCenteringControls(
     yoloReady: Boolean,
     model: DjiAttitudeViewModel = viewModel(),
 ) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val usb by model.ui.collectAsStateWithLifecycle()
     val state by model.centering.collectAsStateWithLifecycle()
     DisposableEffect(model, controller) {
         onDispose { model.stopCentering(CenteringStop.CAMERA_LEFT) }
     }
     OutlinedButton(
-        onClick = { if (state.running) model.stopCentering() else model.startCentering(controller) },
+        onClick = { if (state.running) model.stopCentering() else model.startCentering(controller, lifecycle) },
         enabled = if (state.running) !state.stopping else yoloReady && usb.action == null,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("physical-centering-toggle"),
     ) { Text(if (state.running) "Стоп автоцентрирования" else "Автоцентрирование DJI") }
@@ -46,16 +48,17 @@ internal fun PhysicalCenteringReadings(model: DjiAttitudeViewModel = viewModel()
         state.reason == CenteringStop.SOURCE_CHANGED -> "Камера остановлена или изменился её источник"
         state.reason != null -> checkNotNull(state.reason).label()
         state.hold == CenteringStop.TARGET_LOST -> "Поиск цели"
-        state.hold == CenteringStop.CENTERED -> "Цель в центре · ожидание кадра"
+        state.hold == CenteringStop.CENTERED -> "По горизонтали в центре · ожидание кадра"
         state.steps.lastOrNull()?.number == state.completedSteps + 1 -> "Выполняется шаг"
+        state.offsetPercent != null -> "Сопровождение"
         else -> "Ожидается свежий кадр"
     }
-    val count = "${state.completedSteps}/${PHYSICAL_CENTERING_POLICY.stepLimit}"
+    val count = "шагов: ${state.completedSteps}"
     Text("DJI · $status · $count", style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.testTag("physical-centering-status").semantics { liveRegion = LiveRegionMode.Polite })
     state.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     state.offsetPercent?.let { Text("Смещение ${decimal(it)}%", style = MaterialTheme.typography.bodySmall) }
-    state.captureToSignalMs?.let { Text("Экспозиция → YOLO ${decimal(it)} мс", style = MaterialTheme.typography.bodySmall) }
+    state.captureToSignalMs?.let { Text("Экспозиция → сигнал ${decimal(it)} мс", style = MaterialTheme.typography.bodySmall) }
     state.frameAgeMs?.let { Text("Возраст при проверке ${decimal(it)} мс", style = MaterialTheme.typography.bodySmall) }
     for (step in state.steps.asReversed()) {
         val direction = if (step.direction == CenteringDirection.RIGHT) "вправо" else "влево"

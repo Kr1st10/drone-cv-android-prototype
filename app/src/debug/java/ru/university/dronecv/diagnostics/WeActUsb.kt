@@ -25,6 +25,11 @@ internal class WeActConnection(
     val reopenAfterDetach: suspend () -> SerialIo,
 )
 
+internal class PreparedWeAct(
+    val openInitial: suspend () -> SerialIo,
+    val reopenAfterDetach: suspend () -> SerialIo,
+)
+
 internal interface WeActUsbDevice {
     val name: String
     fun permittedSerial(): String?
@@ -34,6 +39,11 @@ internal interface WeActUsbDevice {
 
 internal class WeActUsb(private val attachedDevices: () -> List<WeActUsbDevice>) {
     suspend fun open(): WeActConnection {
+        val prepared = prepare()
+        return WeActConnection(prepared.openInitial(), prepared.reopenAfterDetach)
+    }
+
+    suspend fun prepare(): PreparedWeAct {
         val attached = attachedDevices()
         val original = attached.minByOrNull { it.name } ?: throw WeActUsbException(WeActUsbIssue.ABSENT)
         original.ensurePermission()
@@ -44,7 +54,15 @@ internal class WeActUsb(private val attachedDevices: () -> List<WeActUsbDevice>)
         val reconnect = Reconnect(originalSerial, peerNames, sharedSerial)
         currentCoroutineContext().ensureActive()
         val observeAttached = if (originalSerial == null) reconnect::observeAttachedCount else null
-        return WeActConnection(original.open(observeAttached), reconnect::open)
+        return PreparedWeAct(openInitial = {
+            currentCoroutineContext().ensureActive()
+            val current = attachedDevices()
+            reconnect.observeAttachedCount(current.size)
+            val candidate = current.singleOrNull { it.name == original.name }
+                ?: throw WeActUsbException(WeActUsbIssue.DETACHED)
+            if (candidate.permittedSerial() != originalSerial) throw WeActUsbException(WeActUsbIssue.DETACHED)
+            candidate.open(observeAttached)
+        }, reopenAfterDetach = reconnect::open)
     }
 
     private inner class Reconnect(

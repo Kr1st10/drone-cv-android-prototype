@@ -28,6 +28,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.HasDefaultViewModelProviderFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -72,6 +73,7 @@ import ru.university.dronecv.motion.MotionViewModel
 import ru.university.dronecv.oneturn.OneTurnTransport
 import ru.university.dronecv.oneturn.OneTurnViewModel
 import ru.university.dronecv.ui.theme.DroneCvTheme
+import ru.university.dronecv.weact.SerialIo
 
 @RunWith(AndroidJUnit4::class)
 class CenteringSimulationInstrumentedTest {
@@ -86,6 +88,7 @@ class CenteringSimulationInstrumentedTest {
     private lateinit var controller: LiveController<CameraFrameSnapshot>
     private var source = 0L
     private var initialJournalIds = emptySet<String>()
+    private lateinit var simulation: CenteringSimulationViewModel
 
     @Before fun rememberExistingJournals() {
         initialJournalIds = archive.inventory().entries.map { it.id }.toSet()
@@ -102,11 +105,32 @@ class CenteringSimulationInstrumentedTest {
         check(controller.setTrackingEnabled(false))
         controller.configure(true, 0.5f)
         submit().get(10, TimeUnit.SECONDS)
-        val model = DjiAttitudeViewModel(app, { error("No frame should start USB") })
-        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        val port = object : SerialIo {
+            private val replies = ArrayDeque<ByteArray>()
+            override fun write(bytes: ByteArray, timeoutNs: Long) {
+                val command = bytes.toString(Charsets.US_ASCII).trimEnd('\r')
+                val response = when (command) {
+                    "V" -> "WeAct Studio V1.0.0.3_bb264e71\r"
+                    "H0" -> "\u0007"
+                    else -> "\r"
+                }
+                replies.addLast(response.toByteArray(Charsets.US_ASCII))
+            }
+            override fun read(timeoutNs: Long): ByteArray? = replies.removeFirstOrNull()
+            override fun close() = Unit
+        }
+        val model = DjiAttitudeViewModel(app, { WeActConnection(port) { error("Unexpected reconnect") } })
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = model as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
+                DjiAttitudeViewModel::class.java -> model
+                CenteringSimulationViewModel::class.java -> CenteringSimulationViewModel(app)
+                else -> error("Unexpected ViewModel: $modelClass")
+            } as T
+        }
+        val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
+            override val viewModelStore = ViewModelStore()
+            override val defaultViewModelProviderFactory = factory
         }
         ViewModelProvider(owner, factory)[DjiAttitudeViewModel::class.java]
         val diagnostics = DiagnosticViewModel(app)
@@ -124,9 +148,12 @@ class CenteringSimulationInstrumentedTest {
             }
         }
         compose.runOnIdle { model.startCentering(controller) }
+        compose.waitUntil(8_000) { model.centering.value.ready }
         compose.onNodeWithTag("build-identity").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Свернуть").assertIsDisplayed()
         compose.onNodeWithText("Стоп автоцентрирования").assertIsDisplayed().performClick()
+        compose.waitUntil(8_000) { !model.centering.value.running }
+        assertEquals(CenteringStop.STOPPED, model.centering.value.reason)
         owner.viewModelStore.clear()
     }
 
@@ -141,11 +168,24 @@ class CenteringSimulationInstrumentedTest {
                 return inference
             }
         })
+        simulation = CenteringSimulationViewModel(app)
+        val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
+            override val viewModelStore = ViewModelStore()
+            override val defaultViewModelProviderFactory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
+                    CenteringSimulationViewModel::class.java -> simulation
+                    DjiAttitudeViewModel::class.java -> DjiAttitudeViewModel(app)
+                    else -> error("Unexpected ViewModel: $modelClass")
+                } as T
+            }
+        }
+        ViewModelProvider(owner, owner.defaultViewModelProviderFactory)[CenteringSimulationViewModel::class.java]
         val diagnostics = DiagnosticViewModel(app)
         val turn = OneTurnViewModel(OneTurnTransport { error("The one-turn transport must stay idle") },
             configured = false)
         compose.setContent {
-            DroneCvTheme {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { DroneCvTheme {
                 val state by controller.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
                 val threads by controller.threadConfiguration.collectAsStateWithLifecycle()
                 var running by remember { mutableStateOf(false) }
@@ -158,18 +198,22 @@ class CenteringSimulationInstrumentedTest {
                     probe = rememberCameraProbeState(), controller = controller, oneTurn = turn,
                     modifier = Modifier.fillMaxSize(),
                 )
-            }
+            } }
         }
         startButton().assertDoesNotExist()
         compose.onNodeWithTag("camera-settings").performClick()
         compose.onNodeWithText("A: YOLO").performScrollTo().performClick()
         compose.onNodeWithText("Начать детекцию").performClick()
         compose.onNodeWithTag("camera-diagnostics").performClick()
+        startButton().assertDoesNotExist()
+        compose.onNodeWithTag("one-turn-arm").assertDoesNotExist()
+        compose.onNodeWithText("Прочитать углы DJI").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Один поворот DJI").performScrollTo().assertIsDisplayed()
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val photo = assets.open("one-turn/bench-right.png").use { checkNotNull(BitmapFactory.decodeStream(it)) }
         try {
             submit(photo.width, photo.height).get(30, TimeUnit.SECONDS)
-            startButton().performScrollTo().assertIsEnabled().performClick()
+            compose.runOnIdle { simulation.start(controller) }
             val first = awaitSignal(sceneFrame(photo, shiftPx = 0))
             assertTrue("Initial YOLO box must be to the right of the dead zone",
                 checkNotNull(first.center).x / first.width > 0.6)
@@ -266,7 +310,7 @@ class CenteringSimulationInstrumentedTest {
         start(CenteringSimulationScenario(stepDelayMs = 1_200))
         publish(0.88f)
         expectStatus("Выполняется шаг")
-        startButton().assertIsNotEnabled()
+        startButton().assertDoesNotExist()
         compose.onNodeWithTag("centering-simulation-stop").performClick()
         expectFinished("Остановлено", "Шаги 0 / 5")
         publish(0.88f)
@@ -313,6 +357,7 @@ class CenteringSimulationInstrumentedTest {
         controller.configure(true, 0.5f)
         submit().get(10, TimeUnit.SECONDS)
         val model = CenteringSimulationViewModel(app, scenario)
+        simulation = model
         compose.setContent {
             DroneCvTheme {
                 Column(Modifier.fillMaxSize().padding(12.dp)) {
@@ -320,7 +365,7 @@ class CenteringSimulationInstrumentedTest {
                 }
             }
         }
-        startButton().performClick()
+        compose.runOnIdle { model.start(controller) }
     }
 
     private fun publish(center: Float?) {
@@ -395,7 +440,7 @@ class CenteringSimulationInstrumentedTest {
     private fun expectFinished(status: String, steps: String) {
         expectStatus(status)
         compose.onNodeWithText(steps).assertIsDisplayed()
-        compose.onNodeWithTag("centering-simulation-start").assertIsEnabled()
+        compose.onNodeWithTag("centering-simulation-start").assertDoesNotExist()
         compose.onNodeWithTag("centering-simulation-stop").assertDoesNotExist()
     }
 
