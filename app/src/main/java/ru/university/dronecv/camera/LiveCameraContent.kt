@@ -59,12 +59,15 @@ import ru.university.dronecv.diagnostics.PhysicalCenteringReadings
 import ru.university.dronecv.motion.MotionViewModel
 import ru.university.dronecv.oneturn.OneTurnPhase
 import ru.university.dronecv.oneturn.OneTurnViewModel
+import ru.university.dronecv.qnn.BenchmarkProvider
+import ru.university.dronecv.qnn.QnnCameraBackend
 import ru.university.dronecv.tracking.ClassConfirmation
 import ru.university.dronecv.tracking.VisualPhase
 
 @Composable
 internal fun LiveCameraContent(
     controller: LiveController<CameraFrameSnapshot>,
+    pilot: QnnCameraBackend? = null,
     threadState: ThreadConfiguration,
     probe: CameraProbeState,
     diagnostics: DiagnosticViewModel,
@@ -110,7 +113,7 @@ internal fun LiveCameraContent(
         }
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             LiveControls(state, running, confidence, onRunningChange, onConfidenceChange,
-                recoverableIssue, diagnostics, motionModel, threadState, controller::requestThreads, probe, controller, oneTurn, modifier, sectionState, expandedState, onOpenJournals)
+                recoverableIssue, diagnostics, motionModel, threadState, controller::requestThreads, probe, controller, oneTurn, modifier, sectionState, expandedState, onOpenJournals, pilot)
         }
         if (landscape) {
             Row(Modifier.fillMaxSize()) {
@@ -158,6 +161,7 @@ internal fun LiveControls(
     sectionState: MutableState<CameraSection?> = remember { mutableStateOf(null) },
     expandedState: MutableState<Boolean> = remember { mutableStateOf(false) },
     onOpenJournals: () -> Unit = {},
+    pilot: QnnCameraBackend? = null,
 ) {
     val section by sectionState
     val panelExpanded by expandedState
@@ -228,8 +232,8 @@ internal fun LiveControls(
                 ) {
                     CameraSettings(running, confidence, onConfidenceChange, threadState, onThreadsChange,
                         diagnosticUi.recording, motionUi.mode, motionUi.recording,
-                        onModeChange = { mode -> if (controller.setTrackingEnabled(mode == "yolo_lk")) motion.mode(mode) },
-                        probe = probe, onCameraChange = ::changeCamera)
+                        onModeChange = { mode -> if (controller.setTrackingEnabled(mode == "yolo_lk")) { pilot?.select(if (mode == "yolo") BenchmarkProvider.CPU else null); motion.mode(mode) } },
+                        probe = probe, onCameraChange = ::changeCamera, pilot = pilot, state = state)
                 }
             }
             CameraSection.DIAGNOSTICS -> {
@@ -252,6 +256,8 @@ internal fun LiveControls(
 
 @Composable
 private fun CameraSettings(
+    pilot: QnnCameraBackend?,
+    state: LiveState,
     running: Boolean,
     confidence: Float,
     onConfidenceChange: (Float) -> Unit,
@@ -272,6 +278,18 @@ private fun CameraSettings(
                 enabled = !running && !motionRecording && mode != currentMode,
                 modifier = Modifier.weight(1f)) { Text(label) }
         }
+    }
+    if (pilot != null && currentMode == "yolo") {
+        val provider by pilot.selection.collectAsStateWithLifecycle()
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            BenchmarkProvider.entries.forEach { option ->
+                Button(onClick = { pilot.select(option) },
+                    enabled = !running && !motionRecording && !diagnosticRecording && !threadState.switching && option != provider,
+                    modifier = Modifier.weight(1f).testTag("live-backend-${option.name.lowercase()}")) { Text(option.title) }
+            }
+        }
+        Text("Бэкенд A: ${provider?.title ?: "CPU"}" + if (state.htpProfileNodeEvents != null) " · HTP подтверждён" else "",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("live-backend-status"))
     }
     Text("Порог уверенности: ${(confidence * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
     Slider(value = confidence, onValueChange = onConfidenceChange, valueRange = 0.1f..0.95f,
