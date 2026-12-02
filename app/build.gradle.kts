@@ -37,13 +37,9 @@ val localOneTurnToken = Properties().apply {
 }.getProperty("oneTurn.token", "")
 require(localOneTurnToken.matches(Regex("[A-Za-z0-9_-]{0,128}")))
 
-kotlin {
-    sourceSets.named("debug") {
-        kotlin.srcDir(rootProject.file("lab/dji_rs_probe/src/shared/kotlin"))
-    }
-}
 val qnnPilot = providers.gradleProperty("snapdragonQnn").orNull == "true"
 val qnnCameraVariants = listOf("qnnCamera", "qnnCameraLk")
+
 
 android {
     namespace = "ru.university.dronecv"
@@ -140,6 +136,22 @@ android {
         }
     }
 }
+
+kotlin {
+    sourceSets.named("main") {
+        kotlin.srcDir(rootProject.file("lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/gimbal"))
+    }
+    sourceSets.named("debug") {
+        kotlin.srcDir(rootProject.file("lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/weact"))
+    }
+    if (qnnPilot) (listOf("qnn") + qnnCameraVariants).forEach { variant ->
+        sourceSets.named(variant) {
+            kotlin.srcDir("src/debug/java")
+            kotlin.srcDir(rootProject.file("lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/weact"))
+        }
+    }
+}
+
 
 // JVM-тесты выполняют тот же Kotlin-код через onnxruntime (desktop); Android-артефакт с JNI для Android
 // в JVM загрузить нельзя, поэтому он исключается из classpath unit-тестов.

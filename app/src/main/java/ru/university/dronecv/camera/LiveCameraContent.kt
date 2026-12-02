@@ -230,10 +230,10 @@ internal fun LiveControls(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    CameraSettings(running, confidence, onConfidenceChange, threadState, onThreadsChange,
+                    CameraSettings(pilot, state, running, confidence, onConfidenceChange, threadState, onThreadsChange,
                         diagnosticUi.recording, motionUi.mode, motionUi.recording,
                         onModeChange = { mode -> if (controller.setTrackingEnabled(mode == "yolo_lk")) { pilot?.select(if (mode == "yolo" || BuildConfig.QNN_CAMERA_LK) BenchmarkProvider.CPU else null); motion.mode(mode) } },
-                        probe = probe, onCameraChange = ::changeCamera, pilot = pilot, state = state)
+                        probe = probe, onCameraChange = ::changeCamera)
                 }
             }
             CameraSection.DIAGNOSTICS -> {

@@ -325,11 +325,13 @@ try {
   await pilot.goto(frontLink.href);
   await pilot.waitForFunction(() => document.querySelector('[name=reference]').value === 'IMG_2751');
   const analyze = async () => {
-    await pilot.locator('input[name=report]').setInputFiles({
-      name: 'synthetic-report.json', mimeType: 'application/json', buffer: Buffer.from('{"schema_version":1,"frames":[]}')
-    });
-    await pilot.click('button[type=submit]');
-    await pilot.waitForFunction(() => !document.querySelector('#result').hidden);
+    const report = Buffer.from('{"schema_version":1,"frames":[]}');
+    await pilot.locator('#reports').setInputFiles([
+      { name: 'synthetic-a.json', mimeType: 'application/json', buffer: report },
+      { name: 'synthetic-b.json', mimeType: 'application/json', buffer: report },
+    ]);
+    await pilot.waitForFunction(() => document.querySelectorAll('#runs tbody tr').length === 2);
+    assert.equal(await pilot.locator('#runs tbody tr').count(), 2);
   };
   const download = async id => {
     const event = pilot.waitForEvent('download');
@@ -338,19 +340,28 @@ try {
   };
   const checkExport = async key => {
     const result = JSON.parse(await download('#json'));
+    await pilot.selectOption('#run-select', '1');
+    const second = JSON.parse(await download('#json'));
+    await pilot.selectOption('#run-select', '0');
     const expected = captured(runs.get(key));
     assert.equal(expected.asset_revision, 'cabinet_archive_crop_v4');
     assert.equal(expected.projection_confirmed, false);
     assert.equal(expected.geometry_status, 'modelled_approximate');
     assert.ok(expected.stimulus_variant === 'clean' ? expected.mask_revision : expected.mask_revision === null);
-    for (const [field, value] of Object.entries(expected)) assert.deepEqual(result.conditions[field], value, field);
+    for (const [field, value] of Object.entries(expected)) {
+      assert.deepEqual(result.conditions[field], value, field);
+      assert.deepEqual(second.conditions[field], value, `second run: ${field}`);
+    }
     const csv = await download('#csv');
     const csvFields = line => line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
       .map(cell => cell.replace(/^"|"$/g, '').replaceAll('""', '"'));
-    const [headers, cells] = csv.replace(/^\uFEFF/, '').split('\r\n').map(csvFields);
-    assert.equal(headers.length, cells.length);
-    for (const [field, value] of Object.entries(expected)) {
-      assert.equal(cells[headers.indexOf(field)], value == null ? '' : Array.isArray(value) ? JSON.stringify(value) : String(value), field);
+    const [headers, ...rows] = csv.replace(/^\uFEFF/, '').trimEnd().split('\r\n').map(csvFields);
+    assert.equal(rows.length, 2);
+    for (const cells of rows) {
+      assert.equal(headers.length, cells.length);
+      for (const [field, value] of Object.entries(expected)) {
+        assert.equal(cells[headers.indexOf(field)], value == null ? '' : Array.isArray(value) ? JSON.stringify(value) : String(value), field);
+      }
     }
   };
   await analyze();
@@ -360,7 +371,7 @@ try {
     const expected = captured(link);
     await pilot.evaluate(hash => { location.hash = hash; }, new URL(link).hash);
     await pilot.waitForFunction(id => document.querySelector('[name=reference]').value === id &&
-      document.querySelector('#result').hidden && !document.querySelector('[name=report]').files.length, expected.reference);
+      document.querySelector('#result').hidden && !document.querySelector('#reports').files.length, expected.reference);
     assert.equal(await pilot.locator('input[name=reference]').getAttribute('readonly'), '');
     await analyze();
     await checkExport(key);

@@ -127,7 +127,7 @@ fun inspectUniformInput(modelFile: File): Int =
 
 ## Чтение ориентации подвеса
 
-[DjiRsAttitudeCodec](../../app/src/main/java/ru/university/dronecv/gimbal/DjiRsAttitudeCodec.kt) работает с разовым запросом углов ориентации (`0x0E/0x02`, тип `0x01`) по спецификации DJI R SDK v2.5. Версия двоичного заголовка в этом формате равна 0. [Документация DJI RS SDK](https://www.dji.com/rs-sdk).
+[DjiRsAttitudeCodec](../../lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/gimbal/DjiRsAttitudeCodec.kt) работает с разовым запросом углов ориентации (`0x0E/0x02`, тип `0x01`) по спецификации DJI R SDK v2.5. Версия двоичного заголовка в этом формате равна 0. [Документация DJI RS SDK](https://www.dji.com/rs-sdk).
 
 | Операция | Вход и результат |
 |---|---|
@@ -138,7 +138,7 @@ fun inspectUniformInput(modelFile: File): Int =
 
 При неверной CRC-16 кодек возвращает `HEADER_CRC`. При неверной CRC-32 кадра с совпавшим `SEQ` кодек возвращает `FRAME_CRC`.
 
-[DjiRsAttitudeReader](../../app/src/main/java/ru/university/dronecv/gimbal/DjiRsAttitudeReader.kt) выполняет один блокирующий обмен на JVM. Для каждого транспорта используется один экземпляр. Он последовательно выделяет номера от `initialSequence` (по умолчанию `0`) и после `65535` переходит к `0`. Попытка расходует номер даже при ошибке транспорта.
+[DjiRsAttitudeReader](../../lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/gimbal/DjiRsAttitudeReader.kt) выполняет один блокирующий обмен на JVM. Для каждого транспорта используется один экземпляр. Он последовательно выделяет номера от `initialSequence` (по умолчанию `0`) и после `65535` переходит к `0`. Попытка расходует номер даже при ошибке транспорта.
 
 `readOnce(timeoutNanos: Long)` принимает положительный тайм-аут в наносекундах. Сценарий готовит приём с буферизацией до записи, чтобы сохранить ответ, пришедший во время отправки. Отсчёт по монотонным часам начинается после успешной записи. При `SEQUENCE` сценарий пропускает пакет до проверки CRC-32. Это относится и к 19-байтовому подтверждению другой команды. Следующее чтение получает остаток исходного тайм-аута. Ошибка заголовка завершает обмен.
 
