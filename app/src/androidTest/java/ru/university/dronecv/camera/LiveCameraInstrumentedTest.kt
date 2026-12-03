@@ -187,9 +187,11 @@ class LiveCameraInstrumentedTest {
 
     @Test fun yoloOnlyOmitsTransientCandidateRowEvenWithFreshResult() {
         compose.onNodeWithText("Камера").performClick()
+        compose.onNodeWithTag("camera-settings").performClick()
         compose.onNodeWithText("A: YOLO").performScrollTo().performClick()
         compose.onNodeWithText("Режим: A: YOLO").assertExists()
         compose.onNodeWithText("Начать детекцию").performScrollTo().performClick()
+        showDiagnostics()
 
         val ready = hasTestTag("live-frame-ready")
         val transient = hasText("Последний YOLO:", substring = true)
