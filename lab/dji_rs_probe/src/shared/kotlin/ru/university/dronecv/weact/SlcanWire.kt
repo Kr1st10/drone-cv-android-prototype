@@ -49,7 +49,7 @@ private fun Char.isAsciiHexDigit(): Boolean = this in '0'..'9' || this in 'A'..'
 internal sealed interface SlcanEvent {
     data object Ack : SlcanEvent
     data object Rejected : SlcanEvent
-    data class Line(val value: String) : SlcanEvent
+    data class Line(val value: String, val previousOperation: Boolean = false) : SlcanEvent
 }
 
 internal class SlcanCommandRejected(command: Char) : IOException("WeAct rejected SLCAN command $command")
@@ -60,6 +60,11 @@ internal class SlcanWire(private val serial: SerialIo, private val nowNs: () -> 
     private val line = StringBuilder()
     private var chunk = ByteArray(0)
     private var offset = 0
+    private var previousOperation = false
+
+    fun markOperationBoundary() {
+        if (line.isNotEmpty()) previousOperation = true
+    }
 
     /** One USB read can contain part of a line, an acknowledgement, and several frame lines. */
     fun next(deadline: Long, bufferedOnly: Boolean = false, pollAvailable: Boolean = false): SlcanEvent? = try {
@@ -82,10 +87,14 @@ internal class SlcanWire(private val serial: SerialIo, private val nowNs: () -> 
             when (val byte = chunk[offset++].toInt() and 0xFF) {
                 CR -> {
                     if (line.isEmpty()) return SlcanEvent.Ack
-                    return SlcanEvent.Line(line.toString()).also { line.clear() }
+                    return SlcanEvent.Line(line.toString(), previousOperation).also {
+                        line.clear()
+                        previousOperation = false
+                    }
                 }
                 BEL -> {
                     line.clear()
+                    previousOperation = false
                     return SlcanEvent.Rejected
                 }
                 10 -> if (line.isNotEmpty()) throw IOException("Unexpected LF in SLCAN line")
@@ -108,7 +117,7 @@ internal class SlcanWire(private val serial: SerialIo, private val nowNs: () -> 
     fun expectAck(
         command: String,
         deadline: Long,
-        onLine: (String) -> Unit = {},
+        onLine: (SlcanEvent.Line) -> Unit = {},
         allowRejection: Boolean = false,
     ) {
         send(command, deadline)
@@ -119,7 +128,7 @@ internal class SlcanWire(private val serial: SerialIo, private val nowNs: () -> 
                     if (allowRejection) return
                     throw SlcanCommandRejected(command.first())
                 }
-                is SlcanEvent.Line -> onLine(response.value)
+                is SlcanEvent.Line -> onLine(response)
                 null -> throw SlcanAckTimeout(command.first())
             }
         }

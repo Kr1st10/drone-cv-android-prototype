@@ -425,6 +425,7 @@ internal class DjiAttitudeViewModel(
         activeAttempt = attempt
         val sequence = reserveSequence(attempt.action)
         var rejectedBeforeSend = false
+        var primaryFailure: Throwable? = null
         try {
             attempt.publish()
             exchange(attempt, sequence, port)
@@ -443,6 +444,9 @@ internal class DjiAttitudeViewModel(
             if (result is CenteringStepResult.Stopped) recordFrame(frame)
             Log.i(CENTERING_TAG, "step=$step direction=${direction.code} frame=${frame.frameId} admission=$result")
             return result
+        } catch (error: Throwable) {
+            primaryFailure = error
+            throw error
         } finally {
             if (rejectedBeforeSend) {
                 mutableCentering.update { it.copy(steps = it.steps.filter { record -> record.number < step }) }
@@ -452,7 +456,13 @@ internal class DjiAttitudeViewModel(
             }
             try {
                 if (prepareWeAct != null && port.opened != null) {
-                    withContext(NonCancellable + Dispatchers.IO) { port.close() }
+                    try {
+                        withContext(NonCancellable + Dispatchers.IO) { port.close() }
+                    } catch (closeError: Throwable) {
+                        val primary = primaryFailure
+                        if (primary == null) throw closeError
+                        if (primary !== closeError) primary.addSuppressed(closeError)
+                    }
                 }
             } finally {
                 activeAttempt = null

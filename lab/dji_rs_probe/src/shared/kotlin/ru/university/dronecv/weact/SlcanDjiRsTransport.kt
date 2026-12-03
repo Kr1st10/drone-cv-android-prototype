@@ -86,6 +86,7 @@ internal class SlcanDjiRsTransport(
         drainBuffered()
         pending.clear()
         assembler.reset()
+        wire.markOperationBoundary()
         prepared = true
     }
 
@@ -119,7 +120,7 @@ internal class SlcanDjiRsTransport(
             ensureThreadActive()
             if (pending.isNotEmpty()) return pending.removeFirst()
             when (val event = nextSafely(deadline)) {
-                is SlcanEvent.Line -> onLine(event.value)
+                is SlcanEvent.Line -> onLine(event)
                 SlcanEvent.Rejected -> {
                     transmitUncertain = true
                     serial.traceEvent("unexpected_rejection")
@@ -145,7 +146,7 @@ internal class SlcanDjiRsTransport(
             ensureActive(checkActive)
             val event = nextSafely(deadline)
             when (event) {
-                is SlcanEvent.Line -> onLine(event.value)
+                is SlcanEvent.Line -> onLine(event)
                 SlcanEvent.Ack -> {
                     transmitUncertain = true
                     serial.traceEvent("unexpected_ack")
@@ -194,7 +195,7 @@ internal class SlcanDjiRsTransport(
         while (true) {
             ensureThreadActive()
             when (val event = nextSafely(deadline, pollAvailable = true)) {
-                is SlcanEvent.Line -> onLine(event.value)
+                is SlcanEvent.Line -> onLine(event)
                 SlcanEvent.Ack -> {
                     transmitUncertain = true
                     serial.traceEvent("unexpected_ack")
@@ -214,14 +215,15 @@ internal class SlcanDjiRsTransport(
         }
     }
 
-    private fun onLine(line: String) {
+    private fun onLine(event: SlcanEvent.Line) {
+        val line = event.value
         if (!line.startsWith('t')) return
         val frame = try { ClassicCanFrame.parse(line) } catch (error: IOException) {
             transmitUncertain = true
             serial.traceEvent("parse_error", error.message)
             throw error
         }
-        if (frame.id == profile.rxId) assembler.append(frame.data) {
+        if (!event.previousOperation && frame.id == profile.rxId) assembler.append(frame.data) {
             if (pending.size >= 8) {
                 transmitUncertain = true
                 serial.traceEvent("pending_overflow")

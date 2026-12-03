@@ -65,6 +65,72 @@ class DjiAttitudePanelInstrumentedTest {
     @get:Rule val compose = createComposeRule()
     private val panelVisible = mutableStateOf(true)
 
+    @Test fun centeringStepPreservesWriteFailureWhenPortCloseAlsoFails() {
+        val primary = IllegalStateException("write failure")
+        val cleanup = IllegalStateException("close failure")
+        val port = FakeWeAct(yawBeforeReply, partialWriteFailure = request.first() to primary,
+            closeError = cleanup)
+        val device = FakeUsbDevice("001", "same", port)
+        val usb = WeActUsb { listOf(device) }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") },
+                initialSequence = 0x1234, prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            expectCenteringStop(model, CenteringStop.ERROR)
+            assertEquals(1, port.closed)
+            assertEquals(request.first().take(3), port.partialWrite)
+            assertTrue("cleanup must be suppressed on the original exchange failure", primary.suppressed.contains(cleanup))
+            assertEquals(setupCommands + request.first(), port.writes)
+        }
+    }
+
+    @Test fun centeringStepPreservesCancellationWhenCloseFails() {
+        val primary = kotlinx.coroutines.CancellationException("exchange cancelled")
+        val cleanup = IllegalStateException("close failure")
+        val port = FakeWeAct(yawBeforeReply, failOn = { command, _ ->
+            if (command == request.first()) throw primary
+            false
+        }, closeError = cleanup)
+        val device = FakeUsbDevice("001", "same", port)
+        val usb = WeActUsb { listOf(device) }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") },
+                initialSequence = 0x1234, prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            expectCenteringStop(model, CenteringStop.STOPPED)
+            assertTrue(primary.suppressed.contains(cleanup))
+            assertEquals(setupCommands + request.first(), port.writes)
+        }
+    }
+
+    @Test fun centeringStepReportsCloseFailureAfterSuccessfulExchange() {
+        val cleanup = IllegalStateException("close failure")
+        val port = FakeWeAct(yawBeforeReply, additionalReplies = mapOf(centerCommand.last() to centerAck,
+            afterRequest.last() to movedYawReply, settledRequest.last() to settledYawReply), closeError = cleanup)
+        val device = FakeUsbDevice("001", "same", port)
+        val usb = WeActUsb { listOf(device) }
+        centeringController().use { controller ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") },
+                initialSequence = 0x1234, prepareWeAct = usb::prepare)
+            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
+            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.waitUntil(8_000) { model.centering.value.ready }
+            publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
+            expectCenteringStop(model, CenteringStop.ERROR)
+            assertEquals(1, port.closed)
+            assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest + "C", port.writes)
+        }
+    }
+
     @Test fun physicalModeBContinuesForSevenProductiveSteps() {
         val fixture = TurnFramingInstrumentedTest.Fixture(yoloPeriodNs = 900_000_000L)
         val usb = centerUsb(moreReplies = followingStepReplies(7))
@@ -1693,7 +1759,11 @@ class DjiAttitudePanelInstrumentedTest {
         private val additionalReplies: Map<String, String?> = emptyMap(),
         private val finishClose: CountDownLatch? = null,
         private val missingCanAcks: Set<String> = emptySet(),
+        private val closeError: RuntimeException? = null,
+        private val partialWriteFailure: Pair<String, RuntimeException>? = null,
     ) : SerialIo {
+        var partialWrite: String? = null
+            private set
         private val pending = ArrayDeque<String>()
         val writes = mutableListOf<String>()
         val closing = CountDownLatch(1)
@@ -1724,6 +1794,10 @@ class DjiAttitudePanelInstrumentedTest {
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException("USB write interrupted")
             val command = bytes.toString(Charsets.US_ASCII).removeSuffix("\r")
             writes += command
+            if (command == partialWriteFailure?.first) {
+                partialWrite = command.take(3)
+                throw partialWriteFailure.second
+            }
             if (command == detachOn) throw WeActUsbException(WeActUsbIssue.DETACHED)
             if (failOn(command, writes)) throw IOException("USB write failed")
             if (command in missingCanAcks) return
@@ -1746,6 +1820,7 @@ class DjiAttitudePanelInstrumentedTest {
             closing.countDown()
             check(finishClose?.await(10, TimeUnit.SECONDS) != false) { "USB close was never released" }
             closed++
+            closeError?.let { throw it }
         }
 
         fun assertExchange() = assertWrites(request)
