@@ -83,6 +83,8 @@ class LiveController<Frame : AutoCloseable>(
     private val motionFrame: ((Frame, Long, FrameStamp) -> Long?)? = null,
     private val onFailure: ((String) -> Unit)? = null,
     private val packagedMetadataFields: String? = null,
+    private val onYoloSignal: ((TargetSignal) -> Unit)? = null,
+    private val onInputInvalidated: (() -> Unit)? = null,
     private val experimentalYolo: Boolean = false,
     private val experimentalTrackingYolo: Boolean = false,
     private val nanoTime: () -> Long = System::nanoTime,
@@ -124,7 +126,86 @@ class LiveController<Frame : AutoCloseable>(
     private var trackingEnabled = motion?.ui?.value?.mode != "yolo"
 
     fun setTrackingEnabled(enabled: Boolean): Boolean = publicationTransaction {
-        if (active || motion?.token() != null) false else { trackingEnabled = enabled; true }
+        if (active || motion?.token() != null) false else {
+            if (trackingEnabled != enabled) yoloPreparation?.invoke("camera_mode_changed")
+            trackingEnabled = enabled
+            true
+        }
+    }
+    /** Runs a short permit action under the same lock as source and mode invalidation. */
+    internal fun withActiveYoloSource(action: (Long) -> Unit): Boolean = publicationTransaction {
+        if (closed || !active || trackingEnabled || mutableState.value.phase != LivePhase.RUNNING) false
+        else { action(source); true }
+    }
+
+    internal fun withActiveCenteringSource(action: (SimulationSource) -> Unit): Boolean = publicationTransaction {
+        if (closed || !active || mutableState.value.phase != LivePhase.RUNNING || (trackingEnabled && tracking == null)) false
+        else { action(SimulationSource(source, trackingEnabled, tracking?.session?.confirmationTtlNs ?: 1_000_000_000L)); true }
+    }
+
+    private var yoloPreparation: ((String) -> Unit)? = null
+
+    /** Watch source and stop events without subscribing to camera frames. */
+    internal fun watchYoloPreparation(onInvalidated: (String) -> Unit): AutoCloseable? = publicationTransaction {
+        if (yoloPreparation != null || yoloObserver != null || !withActiveCenteringSource {}) return@publicationTransaction null
+        yoloPreparation = onInvalidated
+        AutoCloseable { publicationTransaction { if (yoloPreparation === onInvalidated) yoloPreparation = null } }
+    }
+
+    private class YoloObserver(val signal: (TargetSignal) -> Unit, val invalidate: () -> Unit)
+    private var yoloObserver: YoloObserver? = null
+
+    /** Observe new results only. Callbacks must be short and run under the publication lock. */
+    internal fun observeActiveYolo(
+        onSignal: (TargetSignal) -> Unit,
+        onInvalidated: () -> Unit,
+    ): AutoCloseable? = publicationTransaction {
+        if (yoloObserver != null) return@publicationTransaction null
+        val observer = YoloObserver(onSignal, onInvalidated)
+        if (!withActiveYoloSource { yoloObserver = observer }) return@publicationTransaction null
+        AutoCloseable {
+            publicationTransaction { if (yoloObserver === observer) yoloObserver = null }
+        }
+    }
+    private class FramingObserver(val signal: (TrackingSignal?) -> Unit, val invalidate: () -> Unit)
+    private var framingObserver: FramingObserver? = null
+
+    internal fun observeFraming(signal: (TrackingSignal?) -> Unit, invalidate: () -> Unit): AutoCloseable? = publicationTransaction {
+        if (closed || !active || !trackingEnabled || tracking == null || mutableState.value.phase != LivePhase.RUNNING || framingObserver != null) return@publicationTransaction null
+        val observer = FramingObserver(signal, invalidate)
+        framingObserver = observer
+        signal(mutableState.value.tracking)
+        AutoCloseable { publicationTransaction { if (framingObserver === observer) framingObserver = null } }
+    }
+    internal data class SimulationSource(val id: Long, val tracking: Boolean, val confirmationTtlNs: Long = 1_000_000_000L)
+    private class SimulationObserver(val source: SimulationSource, val yolo: (TargetSignal) -> Unit,
+                                     val lk: (TrackingSignal?) -> Unit, val invalidate: () -> Unit)
+    private var simulationObserver: SimulationObserver? = null
+    private var physicalObserver: SimulationObserver? = null
+
+    internal fun observePhysicalCentering(yolo: (TargetSignal) -> Unit, lk: (TrackingSignal?) -> Unit,
+                                         onInvalidated: () -> Unit): Pair<SimulationSource, AutoCloseable>? = publicationTransaction {
+        if (physicalObserver != null) return@publicationTransaction null
+        var observer: SimulationObserver? = null
+        withActiveCenteringSource { observer = SimulationObserver(it, yolo, lk, onInvalidated) }
+        val selected = observer ?: return@publicationTransaction null
+        physicalObserver = selected
+        selected.source to AutoCloseable { publicationTransaction { if (physicalObserver === selected) physicalObserver = null } }
+    }
+
+    internal fun observeSimulation(yolo: (TargetSignal) -> Unit, lk: (TrackingSignal?) -> Unit,
+                                   onInvalidated: () -> Unit): Pair<SimulationSource, AutoCloseable>? = publicationTransaction {
+        if (closed || !active || mutableState.value.phase != LivePhase.RUNNING || simulationObserver != null ||
+            (trackingEnabled && tracking == null)) return@publicationTransaction null
+        val observer = SimulationObserver(SimulationSource(source, trackingEnabled), yolo, lk, onInvalidated)
+        simulationObserver = observer
+        observer.source to AutoCloseable { publicationTransaction { if (simulationObserver === observer) simulationObserver = null } }
+    }
+
+    internal fun withSimulationSource(expected: SimulationSource, action: () -> Unit): Boolean = publicationTransaction {
+        if (closed || !active || mutableState.value.phase != LivePhase.RUNNING ||
+            source != expected.id || trackingEnabled != expected.tracking) false
+        else { action(); true }
     }
     private var generation = 0L
     private var revision = 0L
@@ -516,6 +597,15 @@ class LiveController<Frame : AutoCloseable>(
             }
         }
         mutableState.value = next
+        framingObserver?.signal?.invoke(signal)
+        simulationObserver?.takeIf {
+            it.source.tracking && it.source.id == source &&
+                (signal == null || signal.observation.key.source == it.source.id)
+        }?.lk?.invoke(signal)
+        physicalObserver?.takeIf {
+            it.source.tracking && it.source.id == source &&
+                (signal == null || signal.observation.key.source == it.source.id)
+        }?.lk?.invoke(signal)
         if (signal != null && signal.observation.phase != VisualPhase.LOST) journal?.signal(signal)
     }
 
@@ -594,6 +684,19 @@ class LiveController<Frame : AutoCloseable>(
     }
 
     private fun invalidatePending() {
+        val physical = physicalObserver
+        physicalObserver = null
+        physical?.invalidate?.invoke()
+        val framing = framingObserver
+        framingObserver = null
+        framing?.invalidate?.invoke()
+        val simulation = simulationObserver
+        simulationObserver = null
+        simulation?.invalidate?.invoke()
+        val observer = yoloObserver
+        yoloObserver = null
+        observer?.invalidate?.invoke()
+        onInputInvalidated?.invoke()
         latestFrameGeometry = null
         pumpEpoch++
         pumpScheduled = false
@@ -631,8 +734,15 @@ class LiveController<Frame : AutoCloseable>(
         }
     }
 
+    internal fun syncCameraPreview(active: Boolean, threshold: Float) {
+        configure(active, threshold, "camera_preview_sync")
+    }
+
     fun configure(enabled: Boolean, threshold: Float, stopReason: String = "detection_stop"): Unit = publicationTransaction {
         require(threshold in 0.01f..1f)
+        if (!enabled && stopReason in setOf("detection_stop", "activity_paused", "camera_source_changed", "camera_configuration_changed", "camera_source_activation", "camera_rebind", "camera_interrupted_or_rebound", "camera_error")) {
+            yoloPreparation?.invoke(stopReason)
+        }
         if (publicationDepth > 1) deferredControls.addLast { publicationTransaction { applyConfiguration(enabled, threshold, stopReason) } }
         else applyConfiguration(enabled, threshold, stopReason)
     }
@@ -640,12 +750,13 @@ class LiveController<Frame : AutoCloseable>(
     /** Apply at the command's FIFO position; callers hold the publication lock. */
     private fun applyConfiguration(enabled: Boolean, threshold: Float, stopReason: String = "detection_stop") {
         if (closed || (enabled && mutableThreads.value.switching) || (active == enabled && confidence == threshold)) return
+        val effectiveStopReason = if (stopReason == "camera_source_activation") "camera_source_changed" else stopReason
         val clearReason = if (active && (enabled != active || threshold != confidence))
-            if (!enabled) stopReason else "configuration_changed" else null
+            if (!enabled) effectiveStopReason else "configuration_changed" else null
         val wasActive = active
         val dryRun = if (tracking != null && trackingEnabled) diagnostics?.dryRun else null
         if (wasActive && dryRun != null) {
-            val reason = when (stopReason) {
+            val reason = when (effectiveStopReason) {
                 "camera_source_changed", "camera_configuration_changed" -> CenteringReason.SOURCE_CHANGED
                 "activity_paused" -> CenteringReason.CAMERA_PAUSED
                 "camera_error" -> CenteringReason.CAMERA_ERROR
@@ -672,7 +783,7 @@ class LiveController<Frame : AutoCloseable>(
             if (enabled) dryRun?.start(CenteringSession(configuredGeneration, source))
             if (generation == configuredGeneration && clearReason != null) {
                 publicationNs?.let { clearTimeline(it, clearReason) }
-                motion?.stop(if (!enabled) stopReason else "Detection configuration changed")
+                motion?.stop(if (!enabled) effectiveStopReason else "Detection configuration changed")
             }
         }
     }
@@ -717,7 +828,7 @@ class LiveController<Frame : AutoCloseable>(
         val reserved = maxOf(nextSource, source) + 1
         nextSource = reserved
         val change = {
-            configure(false, confidence, "camera_source_changed")
+            configure(false, confidence, "camera_source_activation")
             source = reserved
         }
         deferredControls.addLast(change)
@@ -814,6 +925,12 @@ class LiveController<Frame : AutoCloseable>(
                                     acceptedYoloFrame, acceptedYoloStamp, acceptedYoloNs, signal?.frameId, diagnostics?.currentToken(), readyNs, signal?.dispatchNs)
                             }
                             if (forTracking || ticket == null || eventTime == null) mutableState.value = next.copy(target = signal)
+                            if (!forTracking && signal != null && !closed && active && generation == request.first) {
+                                onYoloSignal?.invoke(signal)
+                                yoloObserver?.signal?.invoke(signal)
+                                simulationObserver?.takeIf { !it.source.tracking }?.yolo?.invoke(signal)
+                                physicalObserver?.takeIf { !it.source.tracking }?.yolo?.invoke(signal)
+                            }
                         }
                         result
                     } else null
@@ -836,6 +953,7 @@ class LiveController<Frame : AutoCloseable>(
 
     private fun fail(id: Long, message: String, release: Boolean = true) = publicationTransaction {
         if (closed || !active || generation != id) return@publicationTransaction
+        yoloPreparation?.invoke("camera_error")
         diagnostics?.dryRun?.stop(CenteringSession(generation, source), CenteringReason.CAMERA_ERROR)
         val failureGeneration = ++generation
         invalidatePending()
@@ -894,6 +1012,8 @@ class LiveController<Frame : AutoCloseable>(
         }
         if (closed) return@publicationTransaction
         diagnostics?.dryRun?.stop(CenteringSession(generation, source), CenteringReason.CAMERA_STOPPED)
+        yoloPreparation?.invoke("camera_closed")
+        yoloPreparation = null
         closed = true
         active = false
         generation++

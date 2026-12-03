@@ -1,5 +1,6 @@
 import groovy.json.JsonSlurper
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -31,8 +32,14 @@ val buildGitStatusInfo = runCatching {
 val (buildGitStatus, buildGitStatusKnown) = buildGitStatusInfo
 
 
+val localOneTurnToken = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+}.getProperty("oneTurn.token", "")
+require(localOneTurnToken.matches(Regex("[A-Za-z0-9_-]{0,128}")))
+
 val qnnPilot = providers.gradleProperty("snapdragonQnn").orNull == "true"
 val qnnCameraVariants = listOf("qnnCamera", "qnnCameraLk")
+
 
 android {
     namespace = "ru.university.dronecv"
@@ -51,6 +58,7 @@ android {
         buildConfigField("String", "QNN_PLUGIN_VERSION", "\"${libs.versions.qnnPlugin.get()}\"")
         buildConfigField("String", "QNN_RUNTIME_VERSION", "\"${libs.versions.qnnRuntime.get()}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "ONE_TURN_TOKEN", "\"\"")
         buildConfigField("String", "BUILD_GIT_SHA", "\"$buildGitSha\"")
         buildConfigField("boolean", "BUILD_GIT_DIRTY", buildGitStatus.isNotBlank().toString())
         buildConfigField("boolean", "BUILD_GIT_STATUS_KNOWN", buildGitStatusKnown.toString())
@@ -70,6 +78,7 @@ android {
     }
 
     buildTypes {
+        debug { buildConfigField("String", "ONE_TURN_TOKEN", "\"$localOneTurnToken\"") }
         if (qnnPilot) create("qnn") {
             initWith(getByName("debug"))
             matchingFallbacks += "debug"
@@ -127,6 +136,22 @@ android {
         }
     }
 }
+
+kotlin {
+    sourceSets.named("main") {
+        kotlin.srcDir(rootProject.file("lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/gimbal"))
+    }
+    sourceSets.named("debug") {
+        kotlin.srcDir(rootProject.file("lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/weact"))
+    }
+    if (qnnPilot) (listOf("qnn") + qnnCameraVariants).forEach { variant ->
+        sourceSets.named(variant) {
+            kotlin.srcDir("src/debug/java")
+            kotlin.srcDir(rootProject.file("lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/weact"))
+        }
+    }
+}
+
 
 // JVM-тесты выполняют тот же Kotlin-код через onnxruntime (desktop); Android-артефакт с JNI для Android
 // в JVM загрузить нельзя, поэтому он исключается из classpath unit-тестов.

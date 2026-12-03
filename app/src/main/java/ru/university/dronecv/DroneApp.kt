@@ -38,14 +38,14 @@ fun DroneApp() {
     var cameraThreads by rememberSaveable { mutableIntStateOf(2) }
     val photos: PhotoViewModel = viewModel()
     val archive: JournalArchiveViewModel = viewModel()
+    val saveJournal = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson"), archive::export)
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"), archive::export)
     val benchmark: QnnBenchmarkViewModel? = if (BuildConfig.QNN_PILOT) viewModel() else null
     val benchmarkBusy = benchmark?.state?.collectAsStateWithLifecycle()?.value?.progress != null
     fun selectTab(next: Int) {
         if (mode == 3 && next != 3) benchmark?.releaseHtp()
         mode = next
     }
-    val saveJournal = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson"), archive::export)
-    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"), archive::export)
     Scaffold(topBar = {
         Column(Modifier.statusBarsPadding()) {
             Text(stringResource(R.string.app_name), Modifier.padding(horizontal = 20.dp, vertical = 12.dp),

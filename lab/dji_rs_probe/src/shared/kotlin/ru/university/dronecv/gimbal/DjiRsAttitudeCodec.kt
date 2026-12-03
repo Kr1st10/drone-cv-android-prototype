@@ -29,6 +29,38 @@ internal sealed interface DjiRsAttitudeReply {
 
 /** Binary RS SDK v2.5 read request for the gimbal's attitude angles. */
 internal object DjiRsAttitudeCodec {
+    private const val READ_ANGLES = 0x02
+    private const val ATTITUDE_ANGLES = 0x01
+    private const val DATA_NOT_READY = 0x00
+    private const val SUCCESS = 0x00
+
+    /** Encodes a single read request. [sequence] is an unsigned 16-bit number set by the caller. */
+    fun encodeRequest(sequence: Int): ByteArray =
+        DjiRsGimbalPackets.encodeRequest(sequence, READ_ANGLES, byteArrayOf(ATTITUDE_ANGLES.toByte()))
+
+    /** Checks the envelope and sequence, then decodes the attitude payload in degrees. */
+    fun decodeReply(frame: ByteArray, expectedSequence: Int): DjiRsAttitudeReply {
+        val invalid = DjiRsGimbalPackets.validateReply(frame, expectedSequence, READ_ANGLES, payloadSize = 8)
+        if (invalid != null) return Invalid(invalid)
+
+        val buffer = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.position(DjiRsGimbalPackets.PAYLOAD_OFFSET)
+        val returnCode = buffer.get().toInt() and 0xFF
+        if (returnCode != SUCCESS) return DjiRsAttitudeReply.DeviceError(returnCode)
+        return when (buffer.get().toInt()) {
+            DATA_NOT_READY -> DjiRsAttitudeReply.NotReady
+            ATTITUDE_ANGLES -> DjiRsAttitudeReply.Angles(
+                yawDegrees = buffer.short / 10.0,
+                rollDegrees = buffer.short / 10.0,
+                pitchDegrees = buffer.short / 10.0,
+            )
+            else -> Invalid(InvalidReason.DATA_TYPE)
+        }
+    }
+}
+
+/** RS SDK packet envelope shared by gimbal commands. All payload fields use little endian. */
+internal object DjiRsGimbalPackets {
     private const val START_OF_FRAME = 0xAA
     private const val LENGTH_OFFSET = 1
     private const val LENGTH_MASK = 0x03FF
@@ -41,87 +73,69 @@ internal object DjiRsAttitudeCodec {
     private const val SEQUENCE_MAX = 0xFFFF
     private const val CRC16_OFFSET = 10
     private const val DATA_OFFSET = 12
-    private const val COMMAND_DATA_OFFSET = DATA_OFFSET + 2
+    const val PAYLOAD_OFFSET = DATA_OFFSET + 2
     private const val CRC32_BYTES = 4
-    private const val REQUEST_BYTES = COMMAND_DATA_OFFSET + 1 + CRC32_BYTES
-    private const val REPLY_BYTES = COMMAND_DATA_OFFSET + 8 + CRC32_BYTES
 
     private const val GIMBAL_COMMAND_SET = 0x0E
-    private const val READ_ANGLES = 0x02
-    private const val ATTITUDE_ANGLES = 0x01
-    private const val DATA_NOT_READY = 0x00
-    private const val SUCCESS = 0x00
 
     // The DJI sample uses the reflected seed and polynomials for both checksums.
     private const val CRC_SEED = 0x3AA3
     private const val CRC16_POLYNOMIAL = 0xA001
     private val CRC32_POLYNOMIAL = 0xEDB8_8320.toInt()
 
-    /** Encodes a single read request. [sequence] is an unsigned 16-bit number set by the caller. */
-    fun encodeRequest(sequence: Int): ByteArray {
+    fun encodeRequest(sequence: Int, commandId: Int, payload: ByteArray): ByteArray {
         require(sequence in 0..SEQUENCE_MAX)
-        val buffer = ByteBuffer.allocate(REQUEST_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        val size = PAYLOAD_OFFSET + payload.size + CRC32_BYTES
+        val buffer = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
         val frame = buffer.array()
         buffer.put(START_OF_FRAME.toByte())
-        buffer.putShort(REQUEST_BYTES.toShort())
+        buffer.putShort(size.toShort())
         buffer.put(REPLY_REQUIRED.toByte())
         buffer.position(SEQUENCE_OFFSET)
         buffer.putShort(sequence.toShort())
         buffer.putShort(reflectedCrc(frame, CRC16_OFFSET, CRC16_POLYNOMIAL).toShort())
         buffer.put(GIMBAL_COMMAND_SET.toByte())
-        buffer.put(READ_ANGLES.toByte())
-        buffer.put(ATTITUDE_ANGLES.toByte())
-        buffer.putInt(reflectedCrc(frame, REQUEST_BYTES - CRC32_BYTES, CRC32_POLYNOMIAL))
+        buffer.put(commandId.toByte())
+        buffer.put(payload)
+        buffer.putInt(reflectedCrc(frame, size - CRC32_BYTES, CRC32_POLYNOMIAL))
         return frame
     }
 
-    /**
-     * Checks the SDK header and declared length before matching [expectedSequence].
-     * A different sequence returns [InvalidReason.SEQUENCE] before attitude-specific checks.
-     * A matching packet must satisfy the attitude reply format. Angles are returned in degrees.
-     */
-    fun decodeReply(frame: ByteArray, expectedSequence: Int): DjiRsAttitudeReply {
+    /** A stale sequence is classified before checking command-specific length and frame CRC. */
+    fun validateReply(
+        frame: ByteArray,
+        expectedSequence: Int,
+        commandId: Int,
+        payloadSize: Int,
+    ): InvalidReason? {
         require(expectedSequence in 0..SEQUENCE_MAX)
-        if (frame.size < DATA_OFFSET + CRC32_BYTES) return Invalid(InvalidReason.LENGTH)
+        if (frame.size < DATA_OFFSET + CRC32_BYTES) return InvalidReason.LENGTH
 
         val buffer = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
         val versionAndLength = buffer.getShort(LENGTH_OFFSET).toInt() and 0xFFFF
-        if ((versionAndLength and LENGTH_MASK) != frame.size) return Invalid(InvalidReason.LENGTH)
+        if ((versionAndLength and LENGTH_MASK) != frame.size) return InvalidReason.LENGTH
         val isReply = (frame[TYPE_OFFSET].toInt() and REPLY_FRAME_BIT) != 0
         val version = versionAndLength ushr VERSION_SHIFT
         if (frame[0] != START_OF_FRAME.toByte() || version != 0 ||
             !isReply || frame[ENCRYPTION_OFFSET] != 0.toByte()
         ) {
-            return Invalid(InvalidReason.HEADER)
+            return InvalidReason.HEADER
         }
 
         val headerCrc = reflectedCrc(frame, CRC16_OFFSET, CRC16_POLYNOMIAL).toShort()
-        if (buffer.getShort(CRC16_OFFSET) != headerCrc) return Invalid(InvalidReason.HEADER_CRC)
+        if (buffer.getShort(CRC16_OFFSET) != headerCrc) return InvalidReason.HEADER_CRC
 
         val sequence = buffer.getShort(SEQUENCE_OFFSET).toInt() and 0xFFFF
-        if (sequence != expectedSequence) return Invalid(InvalidReason.SEQUENCE)
-        if (frame.size != REPLY_BYTES) return Invalid(InvalidReason.LENGTH)
+        if (sequence != expectedSequence) return InvalidReason.SEQUENCE
+        if (frame.size != PAYLOAD_OFFSET + payloadSize + CRC32_BYTES) return InvalidReason.LENGTH
 
         val frameCrcOffset = frame.size - CRC32_BYTES
         val frameCrc = reflectedCrc(frame, frameCrcOffset, CRC32_POLYNOMIAL)
-        if (buffer.getInt(frameCrcOffset) != frameCrc) return Invalid(InvalidReason.FRAME_CRC)
-
-        buffer.position(DATA_OFFSET)
-        if (buffer.get() != GIMBAL_COMMAND_SET.toByte() || buffer.get() != READ_ANGLES.toByte()) {
-            return Invalid(InvalidReason.COMMAND)
+        if (buffer.getInt(frameCrcOffset) != frameCrc) return InvalidReason.FRAME_CRC
+        if (frame[DATA_OFFSET] != GIMBAL_COMMAND_SET.toByte() || frame[DATA_OFFSET + 1] != commandId.toByte()) {
+            return InvalidReason.COMMAND
         }
-
-        val returnCode = buffer.get().toInt() and 0xFF
-        if (returnCode != SUCCESS) return DjiRsAttitudeReply.DeviceError(returnCode)
-        return when (buffer.get().toInt()) {
-            DATA_NOT_READY -> DjiRsAttitudeReply.NotReady
-            ATTITUDE_ANGLES -> DjiRsAttitudeReply.Angles(
-                yawDegrees = buffer.short / 10.0,
-                rollDegrees = buffer.short / 10.0,
-                pitchDegrees = buffer.short / 10.0,
-            )
-            else -> Invalid(InvalidReason.DATA_TYPE)
-        }
+        return null
     }
 
     private fun reflectedCrc(frame: ByteArray, end: Int, polynomial: Int): Int {
