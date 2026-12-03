@@ -190,7 +190,7 @@ class LiveCameraInstrumentedTest {
         compose.onNodeWithTag("camera-settings").performClick()
         compose.onNodeWithText("A: YOLO").performScrollTo().performClick()
         compose.onNodeWithText("Режим: A: YOLO").assertExists()
-        compose.onNodeWithText("Начать детекцию").performScrollTo().performClick()
+        compose.onNodeWithText("Начать детекцию").performTouchInput { click() }
         showDiagnostics()
 
         val ready = hasTestTag("live-frame-ready")
