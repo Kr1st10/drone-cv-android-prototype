@@ -29,7 +29,7 @@ const old = await session(); assert.equal(old.results.length, 1); assert.equal(o
 await nav('reference');
 assert.ok(await page.isVisible('#referenceSection')); assert.ok(await page.isHidden('#advanced'));
 assert.ok(await page.isHidden('#zoom')); assert.equal(await page.locator('#referenceDrone option').count(), 4);
-assert.equal(await page.locator('#referencePhotoSelect option').count(), 7);
+assert.equal(await page.locator('#referencePhotoSelect option').count(), 11);
 assert.equal(await page.inputValue('#referenceDrone'), 'cabinet_reference');
 await page.selectOption('#referenceDrone', 'skydroid_mx330t');
 await page.waitForFunction(() => document.getElementById('referenceDisplay').naturalWidth === 416);
@@ -45,7 +45,8 @@ assert.ok(Math.abs((await snapshot()).review_segment_display_mm - 23.06309281124
 await page.locator('#referenceSegmentReview').evaluate(e => e.open = true);
 await page.check('#referenceSegmentToggle');
 await page.locator('#settings').evaluate(e => e.scrollTop = 0);
-const drawn = await page.locator('#referenceSegmentOverlay line').evaluate(line => {
+const drawn = await page.evaluate(() => {
+  const line = document.querySelector('#referenceSegmentOverlay line');
   const transform = line.getScreenCTM();
   const a = new DOMPoint(Number(line.getAttribute('x1')), Number(line.getAttribute('y1'))).matrixTransform(transform);
   const b = new DOMPoint(Number(line.getAttribute('x2')), Number(line.getAttribute('y2'))).matrixTransform(transform);
@@ -148,7 +149,7 @@ assert.ok(Math.abs((await snapshot()).equivalent_distance_m - 30) < 0.004);
 await page.click('#screenCalibBtn'); await page.fill('#screenLineCm', '10'); await page.click('#applyScreenCalib'); await page.keyboard.press('Escape');
 assert.ok(Math.abs((await snapshot()).equivalent_distance_m - 60) < 0.008);
 // A target clipped by the scroll panel is not fully displayed even if its own viewport is inside the window.
-await page.locator('#referenceSection details:not(#referenceSegmentReview)').evaluate(e => e.open = true);
+await page.locator('#referenceGeometryDetails').evaluate(e => e.open = true);
 const clipped = await page.evaluate(() => {
   const panel = document.getElementById('settings'), image = document.getElementById('referenceDisplay');
   panel.style.maxHeight = '500px'; // ensure enough scroll range without invalidating the calibrated window
@@ -159,7 +160,7 @@ const clipped = await page.evaluate(() => {
 assert.ok(clipped); assert.ok((await snapshot()).equivalent_distance_m > 0);
 assert.equal((await snapshot()).preview_visible, false);
 await page.locator('#settings').evaluate(e => { e.style.maxHeight = ''; e.scrollTop = 0; });
-await page.locator('#referenceSection details:not(#referenceSegmentReview)').evaluate(e => e.open = false);
+await page.locator('#referenceGeometryDetails').evaluate(e => e.open = false);
 assert.ok((await snapshot()).equivalent_distance_m > 0);
 await page.fill('#distance', ''); assert.equal((await snapshot()).equivalent_distance_m, null);
 await page.fill('#distance', '150');

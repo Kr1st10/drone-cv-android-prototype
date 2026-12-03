@@ -40,15 +40,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import ru.university.dronecv.BuildConfig
 import ru.university.dronecv.motion.MotionViewModel
 import ru.university.dronecv.tracking.ClassConfirmation
 import ru.university.dronecv.tracking.VisualPhase
 import ru.university.dronecv.diagnostics.DiagnosticViewModel
 import ru.university.dronecv.diagnostics.DiagnosticPanel
+import ru.university.dronecv.qnn.BenchmarkProvider
+import ru.university.dronecv.qnn.QnnCameraBackend
 
 @Composable
 internal fun LiveCameraContent(
     controller: LiveController<CameraFrameSnapshot>,
+    pilot: QnnCameraBackend? = null,
     threadState: ThreadConfiguration,
     probe: CameraProbeState,
     diagnostics: DiagnosticViewModel,
@@ -89,7 +93,7 @@ internal fun LiveCameraContent(
         }
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             LiveControls(state, running, confidence, onRunningChange, onConfidenceChange,
-                recoverableIssue, diagnostics, motionModel, onOpenJournals, threadState, controller::requestThreads, probe, controller, modifier)
+                recoverableIssue, diagnostics, motionModel, onOpenJournals, threadState, controller::requestThreads, probe, controller, pilot, modifier)
         }
         if (landscape) {
             Row(Modifier.fillMaxSize()) {
@@ -110,7 +114,8 @@ private fun LiveControls(
     state: LiveState, running: Boolean, confidence: Float,
     onRunningChange: (Boolean) -> Unit, onConfidenceChange: (Float) -> Unit,
     issue: String?, diagnostics: DiagnosticViewModel, motionModel: MotionViewModel, onOpenJournals: () -> Unit, threadState: ThreadConfiguration,
-    onThreadsChange: (Int) -> Boolean, probe: CameraProbeState, controller: LiveController<CameraFrameSnapshot>, modifier: Modifier,
+    onThreadsChange: (Int) -> Boolean, probe: CameraProbeState, controller: LiveController<CameraFrameSnapshot>,
+    pilot: QnnCameraBackend?, modifier: Modifier,
 ) {
     val diagnosticUi by diagnostics.ui.collectAsStateWithLifecycle()
     val motion = checkNotNull(controller.motion)
@@ -148,8 +153,10 @@ private fun LiveControls(
         Text("Вход: ${input.fps?.let(::format) ?: "—"} FPS · кадров: ${input.received}\n" +
             "Заменено: ${input.superseded} · без буфера: ${input.noBuffer}",
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("camera-input-stats"))
-        state.result?.let {
-            Text("Последний YOLO: ${it.detections.size} кандидатов · ${it.width}×${it.height}", style = MaterialTheme.typography.bodySmall)
+        if (motionUi.mode != "yolo") {
+            state.result?.let {
+                Text("Последний YOLO: ${it.detections.size} кандидатов · ${it.width}×${it.height}", style = MaterialTheme.typography.bodySmall)
+            }
         }
         state.tracking?.let { signal ->
             val latency = signal.captureToSignalMs?.let { "${format(it)} мс" } ?: when (signal.timingIssue) {
@@ -188,12 +195,34 @@ private fun LiveControls(
         Text("Стенд движения", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("yolo" to "A: YOLO", "yolo_lk" to "B: YOLO + LK").forEach { (mode, label) ->
-                Button(onClick = { if (controller.setTrackingEnabled(mode == "yolo_lk")) motion.mode(mode) },
+                Button(onClick = {
+                    if (controller.setTrackingEnabled(mode == "yolo_lk")) {
+                        pilot?.select(if (mode == "yolo" || BuildConfig.QNN_CAMERA_LK) BenchmarkProvider.CPU else null)
+                        motion.mode(mode)
+                    }
+                },
                     enabled = !running && !motionUi.recording && mode != motionUi.mode,
                     modifier = Modifier.weight(1f)) { Text(label) }
             }
         }
         Text("Режим: ${if (motionUi.mode == "yolo") "A: YOLO" else "B: YOLO + LK"}", style = MaterialTheme.typography.bodySmall)
+        if (pilot != null && (motionUi.mode == "yolo" || BuildConfig.QNN_CAMERA_LK)) {
+            val provider by pilot.selection.collectAsStateWithLifecycle()
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                BenchmarkProvider.entries.forEach { option ->
+                    Button(onClick = { pilot.select(option) },
+                        enabled = !running && !motionUi.recording && !diagnosticUi.recording &&
+                            !threadState.switching && option != provider,
+                        modifier = Modifier.weight(1f).testTag("live-backend-${option.name.lowercase()}")) {
+                        Text(option.title)
+                    }
+                }
+            }
+            val htpConfirmed = state.htpProfileNodeEvents != null
+            val mode = if (motionUi.mode == "yolo") "A" else "B"
+            Text("Бэкенд $mode: ${provider?.title ?: "CPU"}" + if (htpConfirmed) " · HTP подтверждён" else "",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("live-backend-status"))
+        }
         if (motionUi.recording) Button(onClick = { motion.stop() }, modifier = Modifier.fillMaxWidth()) { Text("Завершить запись стенда") }
         else {
             Button(onClick = { motionModel.start { diagnostics.stop(true, "Motion recording started"); controller.startRecording(cameraContext(probe)) } }, enabled = running && state.phase == LivePhase.RUNNING && !motionStarting,
@@ -204,9 +233,10 @@ private fun LiveControls(
         motionStartIssue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button(onClick = onOpenJournals, modifier = Modifier.fillMaxWidth().testTag("open-journals")) { Text("Открыть журналы") }
         DiagnosticPanel(diagnostics, running && state.phase == LivePhase.RUNNING && !threadState.switching,
-            confidence, threadState.threads, state.completedFrames,
-            onStart = { diagnostics.start(confidence, threadState.threads, state.completedFrames,
-                activate = { start -> controller.startDiagnostics(cameraContext(probe), start) }) })
+            state.completedFrames, dryRunAvailable = motionUi.mode == "yolo_lk") { dryRun ->
+            diagnostics.start(confidence, threadState.threads, state.completedFrames, dryRun = dryRun,
+                activate = { start -> controller.startDiagnostics(cameraContext(probe), start) })
+        }
         Text("Камера ID: ${probe.logicalId ?: "неизвестно"}; физический запрос: ${probe.physicalId ?: "авто"} · запрошено ${probe.requestedZoom}× · текущий zoomRatio ${probe.actualZoom ?: "неизвестен"}", style = MaterialTheme.typography.bodySmall)
         Text("Последний Camera2 zoomRatio: ${probe.captureZoom ?: "не сообщён"} (не оптическая кратность)",
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("camera-capture-zoom"))
