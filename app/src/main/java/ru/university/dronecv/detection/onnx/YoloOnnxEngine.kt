@@ -20,12 +20,14 @@ import ru.university.dronecv.detection.yolo.YoloDetection
 import ru.university.dronecv.detection.yolo.YoloModelSpec
 import ru.university.dronecv.detection.yolo.YoloPostprocessor
 import ru.university.dronecv.detection.yolo.YoloPreprocessor
+import ru.university.dronecv.detection.yolo.preprocessNativePixels
 
 /** Параметры движка: потоки ONNX Runtime и пороги постобработки. */
 data class YoloEngineOptions(
     /** Число потоков intra-op; 0 — выбор ONNX Runtime. */
     val intraOpThreads: Int = 2,
     val postprocess: PostprocessConfig = PostprocessConfig(),
+    val nativePortraitInput: Boolean = false,
 )
 
 /** Результат одного кадра: обнаружения в пикселях повёрнутого кадра и замеры времени. */
@@ -58,9 +60,9 @@ class YoloOnnxEngine private constructor(
     private var closed = false
     private val preprocessor = YoloPreprocessor(spec.inputSize)
     private val postprocessor = YoloPostprocessor(spec.labels)
-    private val inputArray = FloatArray(preprocessor.tensorSize)
+    private val inputArray = FloatArray(3 * spec.inputSize * spec.inputHeight)
     private val inputBuffer: FloatBuffer = ByteBuffer
-        .allocateDirect(preprocessor.tensorSize * Float.SIZE_BYTES)
+        .allocateDirect(inputArray.size * Float.SIZE_BYTES)
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
     private val outputArray = FloatArray((4 + spec.labels.size) * spec.numAnchors)
@@ -73,7 +75,9 @@ class YoloOnnxEngine private constructor(
     ): YoloResult = synchronized(lock) {
         check(!closed) { "YoloOnnxEngine is closed" }
         val t0 = System.nanoTime()
-        val lb = preprocessor.preprocess(image, rotationDegrees, inputArray)
+        val lb = if (options.nativePortraitInput) {
+            preprocessNativePixels(image, rotationDegrees, spec.inputSize, spec.inputHeight, inputArray)
+        } else preprocessor.preprocess(image, rotationDegrees, inputArray)
         val t1 = System.nanoTime()
         val raw = runModel()
         val t2 = System.nanoTime()
@@ -92,8 +96,10 @@ class YoloOnnxEngine private constructor(
 
     /** Предобработка без инференса (для проверок паритета тензора с Python-эталоном). */
     fun preprocessOnly(image: ArgbImage, rotationDegrees: Int = 0): Pair<FloatArray, Letterbox> {
-        val out = FloatArray(preprocessor.tensorSize)
-        val lb = YoloPreprocessor(spec.inputSize).preprocess(image, rotationDegrees, out)
+        val out = FloatArray(inputArray.size)
+        val lb = if (options.nativePortraitInput) {
+            preprocessNativePixels(image, rotationDegrees, spec.inputSize, spec.inputHeight, out)
+        } else YoloPreprocessor(spec.inputSize).preprocess(image, rotationDegrees, out)
         return out to lb
     }
 
@@ -182,14 +188,14 @@ class YoloOnnxEngine private constructor(
                 throw InferenceException("Failed to create ONNX Runtime session: ${e.message}", e)
             }
             try {
-                return YoloOnnxEngine(env, session, inspect(session), options, creationMs)
+                return YoloOnnxEngine(env, session, inspect(session, options.nativePortraitInput), options, creationMs)
             } catch (e: Throwable) {
                 session.close()
                 throw e
             }
         }
 
-        private fun inspect(session: OrtSession): YoloModelSpec {
+        private fun inspect(session: OrtSession, nativePortraitInput: Boolean): YoloModelSpec {
             if (session.numInputs != 1L || session.numOutputs != 1L) {
                 throw ModelFormatException("Expected 1 input and 1 output, got ${session.numInputs}/${session.numOutputs}")
             }
@@ -205,7 +211,7 @@ class YoloOnnxEngine private constructor(
             } catch (e: OrtException) {
                 null
             }
-            return YoloModelSpec.validate(inName, inInfo.shape, outName, outInfo.shape, names)
+            return YoloModelSpec.validate(inName, inInfo.shape, outName, outInfo.shape, names, nativePortraitInput)
         }
 
         private fun ms(nanos: Long) = nanos / 1_000_000.0

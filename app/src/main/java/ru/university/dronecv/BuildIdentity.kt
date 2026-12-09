@@ -20,6 +20,11 @@ object PackagedBuild {
         BuildConfig.BUILD_GIT_DIRTY.takeIf { BuildConfig.BUILD_GIT_STATUS_KNOWN },
         BuildConfig.VERSION_NAME.takeIf { it.isNotBlank() }, BuildConfig.VERSION_CODE,
         BuildConfig.BUILD_TYPE.takeIf { it.isNotBlank() })
+    val cameraModelAsset = if (BuildConfig.QNN_DJI_CAMERA) BuildConfig.DRONE_DJI_MODEL_ASSET else BuildConfig.DRONE_MODEL_ASSET
+    val cameraModelSha256 = if (BuildConfig.QNN_DJI_CAMERA) BuildConfig.DRONE_DJI_MODEL_SHA256 else BuildConfig.DRONE_MODEL_SHA256
+    val cameraModelWidth = if (BuildConfig.QNN_DJI_CAMERA) 1152 else 640
+    val cameraModelHeight = if (BuildConfig.QNN_DJI_CAMERA) 1536 else 640
+
     val metadataFields: String = identity.jsonFields() +
-        ",\"model_asset\":${quote(BuildConfig.DRONE_MODEL_ASSET)},\"model_sha256\":${quote(BuildConfig.DRONE_MODEL_SHA256)}"
+        ",\"model_asset\":${quote(cameraModelAsset)},\"model_sha256\":${quote(cameraModelSha256)}"
 }

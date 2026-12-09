@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import ru.university.dronecv.BuildConfig
 import ru.university.dronecv.camera.AndroidLiveBackend
 import ru.university.dronecv.camera.CameraFrameSnapshot
 import ru.university.dronecv.camera.LiveBackend
@@ -20,11 +21,15 @@ internal class QnnCameraBackend(context: Context, initialThreads: Int, selectabl
     private var threads = initialThreads
     private var warmed = false
 
-    private val selected = MutableStateFlow(if (selectable) BenchmarkProvider.CPU else null)
+    private val selected = MutableStateFlow(when {
+        BuildConfig.QNN_DJI_CAMERA -> BenchmarkProvider.HTP
+        selectable -> BenchmarkProvider.CPU
+        else -> null
+    })
     val selection = selected.asStateFlow()
 
     fun select(provider: BenchmarkProvider?) {
-        selected.value = provider
+        if (!BuildConfig.QNN_DJI_CAMERA) selected.value = provider
     }
 
     override fun warmUp(frame: CameraFrameSnapshot, confidence: Float): Boolean {
@@ -33,7 +38,7 @@ internal class QnnCameraBackend(context: Context, initialThreads: Int, selectabl
         releaseHtp()
         if (provider == BenchmarkProvider.HTP) {
             cpu.close()
-            val session = QnnBenchmark.CameraSession()
+            val session = QnnBenchmark.CameraSession(BuildConfig.QNN_DJI_CAMERA)
             htp = session
             try {
                 session.warmUp(app, threads, frame, confidence)

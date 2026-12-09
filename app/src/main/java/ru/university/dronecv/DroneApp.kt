@@ -33,12 +33,12 @@ import ru.university.dronecv.qnn.QnnBenchmarkViewModel
 
 @Composable
 fun DroneApp() {
-    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var mode by rememberSaveable { mutableIntStateOf(if (BuildConfig.QNN_DJI_CAMERA) 1 else 0) }
     var cameraConfidence by rememberSaveable { mutableFloatStateOf(0.5f) }
     var cameraThreads by rememberSaveable { mutableIntStateOf(2) }
     val photos: PhotoViewModel = viewModel()
     val archive: JournalArchiveViewModel = viewModel()
-    val benchmark: QnnBenchmarkViewModel? = if (BuildConfig.QNN_PILOT) viewModel() else null
+    val benchmark: QnnBenchmarkViewModel? = if (BuildConfig.QNN_PILOT && !BuildConfig.QNN_DJI_CAMERA) viewModel() else null
     val benchmarkBusy = benchmark?.state?.collectAsStateWithLifecycle()?.value?.progress != null
     fun selectTab(next: Int) {
         if (mode == 3 && next != 3) benchmark?.releaseHtp()

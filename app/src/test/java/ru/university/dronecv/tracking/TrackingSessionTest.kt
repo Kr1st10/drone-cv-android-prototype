@@ -9,7 +9,7 @@ import ru.university.dronecv.detection.NormalizedBox
 
 /** Fake flow isolates scheduling/ownership; real image motion is covered by OpenCvLkInstrumentedTest. */
 class TrackingSessionTest {
-    private class Flow : VisualTracker {
+    private class Flow(private val step: Double = 2.0) : VisualTracker {
         var closes = 0
         var failSequence: Long? = null
         var throwOnClose = false
@@ -23,16 +23,16 @@ class TrackingSessionTest {
         }
         override fun update(frame: GrayFrame): TrackEstimate? {
             if (failSequence == frame.key.sequence) return null
-            val moved = checkNotNull(box).translated((frame.key.sequence - anchor) * 2.0, 0.0, frame.width, frame.height)
+            val moved = checkNotNull(box).translated((frame.key.sequence - anchor) * step, 0.0, frame.width, frame.height)
                 ?: return null
             return TrackEstimate(moved, TrackQuality(points, 10, .1, .95))
         }
         override fun close() { closes++; if (throwOnClose) error("close failed") }
     }
-    private class Fixture {
+    private class Fixture(holdNs: Long = 1_000_000_000L, step: Double = 2.0) {
         val flows = ArrayList<Flow>()
         val events = mutableListOf<TrackingEvent>()
-        val session = TrackingSession({ Flow().also { flows.add(it) } }).also { it.events = events::add }
+        val session = TrackingSession({ Flow(step).also { flows.add(it) } }, lkContinuationTtlNs = holdNs).also { it.events = events::add }
         init { session.reset(1, 2) }
         fun acquire(): TrackingObservation {
             val a = frame(1)
@@ -112,6 +112,21 @@ class TrackingSessionTest {
         val request = f.session.requestYolo(true, frame(21).stamp.analyzerEntryNs)!!
         val replacement = f.session.prepareCorrection(request, listOf(drone()))!!.replay()!!
         assertNotEquals(initial.trackId, f.session.commit(replacement, frame(21).stamp.analyzerEntryNs)!!.trackId)
+    }
+
+    @Test fun `DJI LK retains the same target until the 1 point 8 second deadline`() {
+        val f = Fixture(holdNs = 1_800_000_000L, step = 0.0)
+        val initial = f.acquire()
+        assertEquals(1_000_000_000L, f.session.confirmationTtlNs)
+        for (i in 2L..36) {
+            val observation = f.session.observe(frame(i))!!
+            assertEquals(initial.trackId, observation.trackId)
+            assertNotNull(observation.estimate)
+            assertEquals(2_800_000_000L, f.session.lkDeadlineNs(observation))
+        }
+        val expired = f.session.observe(frame(37))!!
+        assertEquals(VisualPhase.LOST, expired.phase)
+        assertNull(expired.estimate)
     }
 
     @Test fun `quality loss invalidates in-flight correction and next acquisition gets a new id`() {

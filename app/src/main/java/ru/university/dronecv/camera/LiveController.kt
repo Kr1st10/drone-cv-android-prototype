@@ -232,7 +232,7 @@ class LiveController<Frame : AutoCloseable>(
             "\"profile_node_events\":{\"QNNExecutionProvider\":$nodes}"
     }
 
-    private fun metadata(extra: String): String = "{${packagedMetadataFields?.let { "$it," } ?: ""}\"mode\":\"${if (trackingEnabled) "yolo_lk" else "yolo"}\",\"confidence\":$confidence,\"nms_iou\":${ru.university.dronecv.detection.yolo.PostprocessConfig().iouThreshold},\"nms_max_detections\":${ru.university.dronecv.detection.yolo.PostprocessConfig().maxDetections},\"model_input_size\":${mutableState.value.result?.modelInputSize},\"model_input_size_source\":\"latest retained inference result; null means unavailable (not measured or result cleared)\",${executionMetadata()},\"inter_op_threads\":1,\"execution_mode\":\"SEQUENTIAL\",\"intra_op_threads\":${mutableThreads.value.threads},\"yolo_period_ns\":${quoted(tracking?.session?.yoloPeriodNs)},\"confirmation_ttl_ns\":${quoted(tracking?.session?.confirmationTtlNs)},\"retry_ns\":${quoted(tracking?.session?.retryNs)},\"coordinate_timeout_ns\":${quoted(MAX_TRACKING_SILENCE_NS)},\"lk\":{\"max_points\":${ru.university.dronecv.tracking.LkParameters.MAX_POINTS},\"min_points\":${ru.university.dronecv.tracking.LkParameters.MIN_POINTS},\"corner_quality\":${ru.university.dronecv.tracking.LkParameters.CORNER_QUALITY},\"corner_distance\":${ru.university.dronecv.tracking.LkParameters.CORNER_DISTANCE},\"window\":${ru.university.dronecv.tracking.LkParameters.WINDOW},\"pyramid_levels\":${ru.university.dronecv.tracking.LkParameters.PYRAMID_LEVELS},\"iterations\":${ru.university.dronecv.tracking.LkParameters.ITERATIONS},\"epsilon\":${ru.university.dronecv.tracking.LkParameters.EPSILON},\"forward_back_error\":${ru.university.dronecv.tracking.LkParameters.FORWARD_BACK_ERROR},\"inlier_distance\":${ru.university.dronecv.tracking.LkParameters.INLIER_DISTANCE},\"retained_fraction\":${ru.university.dronecv.tracking.LkParameters.RETAINED_FRACTION},\"min_correlation\":${ru.university.dronecv.tracking.LkParameters.MIN_CORRELATION}},\"camera_context\":$extra}"
+    private fun metadata(extra: String): String = "{${packagedMetadataFields?.let { "$it," } ?: ""}\"mode\":\"${if (trackingEnabled) "yolo_lk" else "yolo"}\",\"confidence\":$confidence,\"nms_iou\":${ru.university.dronecv.detection.yolo.PostprocessConfig().iouThreshold},\"nms_max_detections\":${ru.university.dronecv.detection.yolo.PostprocessConfig().maxDetections},\"model_input_size\":${mutableState.value.result?.modelInputSize},\"model_input_size_source\":\"latest retained inference result; null means unavailable (not measured or result cleared)\",${executionMetadata()},\"inter_op_threads\":1,\"execution_mode\":\"SEQUENTIAL\",\"intra_op_threads\":${mutableThreads.value.threads},\"yolo_period_ns\":${quoted(tracking?.session?.yoloPeriodNs)},\"confirmation_ttl_ns\":${quoted(tracking?.session?.confirmationTtlNs)},\"lk_continuation_ttl_ns\":${quoted(tracking?.session?.lkContinuationTtlNs)},\"retry_ns\":${quoted(tracking?.session?.retryNs)},\"coordinate_timeout_ns\":${quoted(MAX_TRACKING_SILENCE_NS)},\"lk\":{\"max_points\":${ru.university.dronecv.tracking.LkParameters.MAX_POINTS},\"min_points\":${ru.university.dronecv.tracking.LkParameters.MIN_POINTS},\"corner_quality\":${ru.university.dronecv.tracking.LkParameters.CORNER_QUALITY},\"corner_distance\":${ru.university.dronecv.tracking.LkParameters.CORNER_DISTANCE},\"window\":${ru.university.dronecv.tracking.LkParameters.WINDOW},\"pyramid_levels\":${ru.university.dronecv.tracking.LkParameters.PYRAMID_LEVELS},\"iterations\":${ru.university.dronecv.tracking.LkParameters.ITERATIONS},\"epsilon\":${ru.university.dronecv.tracking.LkParameters.EPSILON},\"forward_back_error\":${ru.university.dronecv.tracking.LkParameters.FORWARD_BACK_ERROR},\"inlier_distance\":${ru.university.dronecv.tracking.LkParameters.INLIER_DISTANCE},\"retained_fraction\":${ru.university.dronecv.tracking.LkParameters.RETAINED_FRACTION},\"min_correlation\":${ru.university.dronecv.tracking.LkParameters.MIN_CORRELATION}},\"camera_context\":$extra}"
     /** Snapshot current controls at the caller boundary, never on a frame callback. */
     fun exportMetadata(extra: String = "null"): String = publicationTransaction {
         metadata(extra).dropLast(1) + ",\"frame_geometry\":${latestFrameGeometry?.invoke() ?: "null"}," +
@@ -526,7 +526,7 @@ class LiveController<Frame : AutoCloseable>(
             val now = checkNotNull(eventTime)()
             val silenceDeadline = now + MAX_TRACKING_SILENCE_NS
             val displayUntil = if (observation.estimate == null) silenceDeadline else
-                minOf(silenceDeadline, live.session.confirmationDeadlineNs(observation) ?: now)
+                minOf(silenceDeadline, live.session.lkDeadlineNs(observation) ?: now)
             if (observation.estimate != null &&
                 (displayUntil <= now ||
                     now - observation.stamp.analyzerEntryNs > maxAnalyzerAgeMs * 1e6 ||
@@ -538,7 +538,7 @@ class LiveController<Frame : AutoCloseable>(
                 if (!valid(token)) return@publicationTransaction
                 if (hadBox) {
                     motion?.publication(token.motionToken, null, null, "clear", clearedNs)
-                    val deadline = live.session.confirmationDeadlineNs(observation)
+                    val deadline = live.session.lkDeadlineNs(observation)
                     clearTimeline(clearedNs, if (deadline != null && now >= deadline) "classification_expired" else "stale_result")
                 } else {
                     discarded(now, token, observation.stamp, "stale_result")
@@ -869,7 +869,7 @@ class LiveController<Frame : AutoCloseable>(
             if (generation != expiredGeneration) return@publicationTransaction
             if (current.tracking?.box != null && now != null) {
                 motion?.publication(motion.token(), null, null, "clear", now)
-                val confirmationDeadline = tracking.session.confirmationDeadlineNs(current.tracking.observation)
+                val confirmationDeadline = tracking.session.lkDeadlineNs(current.tracking.observation)
                 clearTimeline(now, if (confirmationDeadline != null && now >= confirmationDeadline) "classification_expired" else "no_update_timeout")
             }
         } else if (current.result != null) {

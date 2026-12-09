@@ -1,0 +1,9 @@
+{
+  "asset_path": "models/yolo11s-drone-full-1152x1536.onnx",
+  "onnx_sha256": "987a021525a6e0c408e0b3aaf100d7e0394d226353327b5a0c6732693194271b",
+  "control_apk": "DroneCV-QNN-HTP-LK-1152-vs-2K.apk",
+  "control_apk_sha256": "1699b13fd26481cb87a774d2d6454dacf1a5320585745f04c62eac935dc21cf3",
+  "upstream_checkpoint": "https://huggingface.co/sapoepsilon/yolov11s-drone-detector/resolve/58897d6d6fadda9dfec979fd5dd7ad9040e73365/best.pt",
+  "upstream_checkpoint_sha256": "337390e1018eaf815474c02e172a224425095466d4a5cd2dbd11301b0aa01b78",
+  "license_assumption": "AGPL-3.0 due to upstream Ultralytics checkpoint"
+}

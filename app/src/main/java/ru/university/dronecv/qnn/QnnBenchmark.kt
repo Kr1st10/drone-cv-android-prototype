@@ -28,6 +28,7 @@ import ru.university.dronecv.detection.onnx.YoloOnnxEngine
 import ru.university.dronecv.detection.onnx.YoloResult
 import ru.university.dronecv.detection.onnx.toArgbImage
 import ru.university.dronecv.detection.yolo.Letterbox
+import ru.university.dronecv.detection.yolo.PixelBox
 import ru.university.dronecv.detection.yolo.PostprocessConfig
 import ru.university.dronecv.detection.yolo.YoloDetection
 import ru.university.dronecv.detection.yolo.YoloPostprocessor
@@ -347,22 +348,30 @@ internal object QnnBenchmark {
 
     }
 
-    private fun verifiedModel(context: Context): File {
-        val asset = BuildConfig.DRONE_MODEL_ASSET
+    private fun verifiedModel(
+        context: Context,
+        asset: String = BuildConfig.DRONE_MODEL_ASSET,
+        sha256: String = BuildConfig.DRONE_MODEL_SHA256,
+    ): File {
         val target = File(File(context.noBackupFilesDir, "models"), File(asset).name)
-        return ModelFiles.installVerified({ context.assets.open(asset) }, target, BuildConfig.DRONE_MODEL_SHA256)
+        return ModelFiles.installVerified({ context.assets.open(asset) }, target, sha256)
     }
 
     /** Owned by the camera backend on the same ML worker as the offline pilot. */
-    class CameraSession : AutoCloseable {
+    class CameraSession(private val portrait1152: Boolean) : AutoCloseable {
+        private val resizer = if (portrait1152) FullFrame1152Resize() else null
         private val session = SessionRun(BenchmarkProvider.HTP)
         var profileNodeEvents: Int = 0
             private set
 
         fun warmUp(context: Context, threads: Int, frame: CameraFrameSnapshot, confidence: Float) {
-            val model = verifiedModel(context)
-            session.open(context, OrtEnvironment.getEnvironment(), model, YoloEngineOptions(intraOpThreads = threads))
-            check(session.engine != null) { session.setupError ?: "Не удалось открыть QNN HTP" }
+            val model = if (portrait1152) verifiedModel(
+                context, BuildConfig.DRONE_DJI_MODEL_ASSET, BuildConfig.DRONE_DJI_MODEL_SHA256,
+            ) else verifiedModel(context)
+            session.open(context, OrtEnvironment.getEnvironment(), model,
+                YoloEngineOptions(intraOpThreads = threads, nativePortraitInput = portrait1152))
+            val engine = checkNotNull(session.engine) { session.setupError ?: "Не удалось открыть QNN HTP" }
+            if (portrait1152) check(engine.spec.labels == listOf("drone")) { "Неожиданные классы модели DJI" }
             repeat(WARMUPS) {
                 detect(frame, confidence)
                 session.confirmAfterWarmup()
@@ -373,9 +382,28 @@ internal object QnnBenchmark {
 
         val inputSize: Int get() = checkNotNull(session.engine).spec.inputSize
 
-        fun detect(frame: CameraFrameSnapshot, confidence: Float): YoloResult =
-            checkNotNull(session.engine).detect(frame.image, frame.rotationDegrees,
-                PostprocessConfig(confidenceThreshold = confidence))
+        fun detect(frame: CameraFrameSnapshot, confidence: Float): YoloResult {
+            val engine = checkNotNull(session.engine)
+            val thresholds = PostprocessConfig(confidenceThreshold = confidence)
+            val resize = resizer ?: return engine.detect(frame.image, frame.rotationDegrees, thresholds)
+            check(frame.fullImageCrop != null) { "Для 1152×1536 необходим полный кадр камеры" }
+            val start = System.nanoTime()
+            val image = resize.resize(frame.image, frame.rotationDegrees)
+            val resizeMs = (System.nanoTime() - start) / 1e6
+            val result = engine.detect(image, 0, thresholds)
+            val fullFrame = Letterbox(1440, 1920, 1536, 0.8f, 1152, 1536, 0, 0)
+            return result.copy(
+                imageWidth = fullFrame.srcWidth,
+                imageHeight = fullFrame.srcHeight,
+                detections = result.detections.map { detection ->
+                    val box = detection.box
+                    detection.copy(box = PixelBox(fullFrame.toSourceX(box.left), fullFrame.toSourceY(box.top),
+                        fullFrame.toSourceX(box.right), fullFrame.toSourceY(box.bottom)))
+                },
+                letterbox = fullFrame,
+                preprocessMs = result.preprocessMs + resizeMs,
+            )
+        }
 
         override fun close() {
             val issue = session.close()

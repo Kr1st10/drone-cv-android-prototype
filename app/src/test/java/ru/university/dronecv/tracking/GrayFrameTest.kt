@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import ru.university.dronecv.camera.CaptureTimebase
 import ru.university.dronecv.camera.FrameStamp
+import ru.university.dronecv.camera.FrameCrop
 import ru.university.dronecv.detection.yolo.ArgbImage
 import ru.university.dronecv.detection.yolo.rotated
 
@@ -26,6 +27,19 @@ class GrayFrameTest {
         assertEquals(77, gray[0, 0]); assertEquals(149, gray[1, 0]); assertEquals(29, gray[2, 0])
         source.pixels.fill(0)
         assertEquals(255, gray[1, 1])
+    }
+
+    @Test fun `sampling LK from the full frame matches sampling the preview crop`() {
+        val full = ArgbImage(9, 8, IntArray(72) { 0xff000000.toInt() or (it * 2901) })
+        val crop = FrameCrop(2, 1, 8, 5)
+        val cropped = ArgbImage(6, 4, IntArray(24) { i -> full.pixels[(i / 6 + 1) * 9 + i % 6 + 2] })
+        for (rotation in listOf(90, 270)) {
+            val expected = GrayFrame.fromArgb(key, stamp, cropped, rotation)
+            val actual = GrayFrame.fromArgb(key, stamp, full, rotation, crop)
+            assertEquals(expected.cropWidth, actual.cropWidth)
+            assertEquals(expected.cropHeight, actual.cropHeight)
+            assertArrayEquals(expected.copyPixels(), actual.copyPixels())
+        }
     }
 
     @Test fun `input and output arrays cannot mutate an owned gray frame`() {

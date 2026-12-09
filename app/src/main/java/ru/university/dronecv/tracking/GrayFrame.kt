@@ -1,6 +1,7 @@
 package ru.university.dronecv.tracking
 
 import ru.university.dronecv.camera.FrameStamp
+import ru.university.dronecv.camera.FrameCrop
 import ru.university.dronecv.detection.yolo.ArgbImage
 import ru.university.dronecv.detection.yolo.Rotation
 import kotlin.math.min
@@ -47,22 +48,27 @@ class GrayFrame private constructor(
             return GrayFrame(key, stamp, width, height, pixels.copyOf())
         }
 
-        fun fromArgb(key: FrameKey, stamp: FrameStamp, image: ArgbImage, rotationDegrees: Int): GrayFrame {
+        fun fromArgb(key: FrameKey, stamp: FrameStamp, image: ArgbImage, rotationDegrees: Int): GrayFrame =
+            fromArgb(key, stamp, image, rotationDegrees, null)
+
+        internal fun fromArgb(key: FrameKey, stamp: FrameStamp, image: ArgbImage, rotationDegrees: Int, crop: FrameCrop?): GrayFrame {
             require(stamp.analyzerEntryNs >= 0)
             require(rotationDegrees in setOf(0, 90, 180, 270))
             val rotation = Rotation.of(rotationDegrees)
-            val cropWidth = rotation.rotatedWidth(image.width, image.height)
-            val cropHeight = rotation.rotatedHeight(image.width, image.height)
+            val uprightCrop = crop?.rotated(image.width, image.height, rotationDegrees)
+            val cropWidth = uprightCrop?.width ?: rotation.rotatedWidth(image.width, image.height)
+            val cropHeight = uprightCrop?.height ?: rotation.rotatedHeight(image.width, image.height)
             val area = cropWidth.toLong() * cropHeight
             // Leave enough history for delayed YOLO even when CameraX falls back to a large crop.
             val scale = if (area > MAX_BYTES) sqrt((640.0 * 480) / area) else 1.0
             val h = (cropHeight * scale).toInt().coerceIn(1, MAX_BYTES)
             val w = (cropWidth * scale).toInt().coerceIn(1, MAX_BYTES / h)
             val index = rotation.indexer(image.width, image.height)
+            val origin = index[0] + (uprightCrop?.left ?: 0) * index[1] + (uprightCrop?.top ?: 0) * index[2]
             val gray = ByteArray(w * h)
             val column = IntArray(w) { x -> ((x + .5) * cropWidth / w).toInt() * index[1] }
             for (y in 0 until h) {
-                val row = index[0] + ((y + .5) * cropHeight / h).toInt() * index[2]
+                val row = origin + ((y + .5) * cropHeight / h).toInt() * index[2]
                 for (x in 0 until w) {
                     val argb = image.pixels[row + column[x]]
                     gray[y * w + x] = ((77 * ((argb ushr 16) and 255) +
