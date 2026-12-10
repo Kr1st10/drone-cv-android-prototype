@@ -102,6 +102,8 @@ fun inspectUniformInput(modelFile: File): Int =
 
 `AndroidLiveBackend(Context, initialThreads=2)` получает CameraFrameSnapshot, не читает ImageProxy и использует ThreadSessionManager. DetectorWorker.executor/dispatcher доступны всему процессу, VisionWorker.executor обслуживает вход; экран не закрывает эти исполнители. Закрытый внешний Executor не является поддерживаемым способом отмены native-работы.
 
+В режиме B `observePhysicalCentering` дополнительно принимает необязательный короткий callback `onYoloOutcome`. `YoloAnalysisOutcome` содержит key и stamp исходного anchor-кадра, время передачи результата и `SUCCESS`, `ERROR` или `DISCARDED`; при `SUCCESS` признак `hasDrone` отражает видимую детекцию класса дрона. Событие успешного анализа, включая пустой результат, публикуется до подготовки коррекции и replay; после смены generation/source устаревшие события не публикуются. Callback вызывается под блокировкой публикации и не должен ждать I/O. Применение в [поиске сектора](../development/dji-follow-prototype.md#поиск-по-относительному-направлению).
+
 ## Сухой прогон центрирования камеры
 
 [CameraCentering](../../app/src/main/java/ru/university/dronecv/centering/CameraCentering.kt) принимает `TrackingSignal` и публикует `CenteringDecision` через callback. Команды и таймер выполняются последовательно на одном dispatcher. Вызывающий держит переданный `CoroutineScope` активным до `stop` и использует часы `nowNs` на той же монотонной шкале, что и `TrackingSignal.dispatchNs`. Callback выполняется на этом dispatcher и не вызывает контроллер повторно.
@@ -127,7 +129,7 @@ fun inspectUniformInput(modelFile: File): Int =
 
 ## Чтение ориентации подвеса
 
-[DjiRsAttitudeCodec](../../app/src/main/java/ru/university/dronecv/gimbal/DjiRsAttitudeCodec.kt) работает с разовым запросом углов ориентации (`0x0E/0x02`, тип `0x01`) по спецификации DJI R SDK v2.5. Версия двоичного заголовка в этом формате равна 0. [Документация DJI RS SDK](https://www.dji.com/rs-sdk).
+[DjiRsAttitudeCodec](../../lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/gimbal/DjiRsAttitudeCodec.kt) работает с разовым запросом углов ориентации (`0x0E/0x02`, тип `0x01`) по спецификации DJI R SDK v2.5. Версия двоичного заголовка в этом формате равна 0. [Документация DJI RS SDK](https://www.dji.com/rs-sdk).
 
 | Операция | Вход и результат |
 |---|---|
@@ -138,7 +140,7 @@ fun inspectUniformInput(modelFile: File): Int =
 
 При неверной CRC-16 кодек возвращает `HEADER_CRC`. При неверной CRC-32 кадра с совпавшим `SEQ` кодек возвращает `FRAME_CRC`.
 
-[DjiRsAttitudeReader](../../app/src/main/java/ru/university/dronecv/gimbal/DjiRsAttitudeReader.kt) выполняет один блокирующий обмен на JVM. Для каждого транспорта используется один экземпляр. Он последовательно выделяет номера от `initialSequence` (по умолчанию `0`) и после `65535` переходит к `0`. Попытка расходует номер даже при ошибке транспорта.
+[DjiRsAttitudeReader](../../lab/dji_rs_probe/src/shared/kotlin/ru/university/dronecv/gimbal/DjiRsAttitudeReader.kt) выполняет один блокирующий обмен на JVM. Для каждого транспорта используется один экземпляр. Он последовательно расходует номера от `initialSequence` (по умолчанию `0`) и после `65535` выбрасывает `IllegalStateException` до подготовки или передачи следующего запроса. Попытка расходует номер даже при ошибке транспорта. В Android начальные номера и все номера группы операции заранее выделяет общий процессный allocator; отдельный reader работает только внутри этой группы. [Контракт SEQ и FOLLOW](../development/dji-follow-prototype.md#пространство-sdk-seq).
 
 `readOnce(timeoutNanos: Long)` принимает положительный тайм-аут в наносекундах. Сценарий готовит приём с буферизацией до записи, чтобы сохранить ответ, пришедший во время отправки. Отсчёт по монотонным часам начинается после успешной записи. При `SEQUENCE` сценарий пропускает пакет до проверки CRC-32. Это относится и к 19-байтовому подтверждению другой команды. Следующее чтение получает остаток исходного тайм-аута. Ошибка заголовка завершает обмен.
 
@@ -197,3 +199,26 @@ CLI принимает обязательные `images` (один/нескол�
 [DetectorExceptions](../../app/src/main/java/ru/university/dronecv/detection/yolo/DetectorExceptions.kt) определяет `DetectorException(message, cause?)` и подклассы: `ModelNotFoundException`, `ModelIntegrityException`, `ModelFormatException`, `InferenceException`. Контракт не гарантирует, что любая I/O/OOM/ошибка неправильного использования обёрнута в DetectorException. Отображение в UI и логи — [runbook](../operations/runbook.md).
 
 У `PhotoBackend`, методов контроллеров, части ORT/helper API и диагностики KDoc не описывает полностью параметры, возвращаемые значения, исключения и побочные эффекты. Сведения собраны здесь; исходники и комментарии по границам задания не менялись. Это невыполненное требование §7.1 STD-DOC-001, а не замена KDoc внешней страницей. Проверка контракта опирается на исходники и [тесты](../development/testing.md).
+
+## Одноразовое разрешение по YOLO
+
+`OneTurnController` принимает TargetSignal только после явного arm; разрешение расходуется до I/O. `OneTurnTransport` имеет один вызов без retry. LiveController передаёт валидную публикацию A: YOLO и инвалидирует ожидающее разрешение вместе с источником. [Контракт](../guides/one-turn-yolo.md).
+
+## Прямое чтение углов DJI
+
+`SerialIo` предоставляет чтение и запись байтов с относительным сроком в наносекундах. Чтение возвращает `null` по тайм-ауту. Сбой I/O и отключение сообщаются через `IOException`. Порт закрывает вызывающий код. `SlcanDjiRsTransport` владеет состоянием CAN-канала и отдельно сообщает об отсутствии подтверждения передачи кадра. `DjiRsAttitudeReader` выполняет один запрос и передаёт пакет общему кодеку для проверки и декодирования. [Порядок обмена и проверка на vivo](../guides/read-dji-attitude-vivo.md#порядок-обмена).
+
+`GimbalNudge.measure` использует открытый `DjiRsPacketTransport`. После чтения исходных углов и подготовки приёма функция вызывает `admitPosition` перед отправкой команды. Исключение из этого вызова прерывает обмен до отправки. Android согласует допуск с отменой при выходе из панели. Наблюдатель отдельно получает подтверждение передачи от транспорта и результат проверки ответа DJI. Функция считывает углы после принятия команды. Утилита Mac запрашивает дополнительный замер для проверки стабилизации. Транспорт закрывает вызывающий код. [Ручной поворот в Android](../guides/read-dji-attitude-vivo.md#один-поворот-dji).
+
+Контракт debug-экспорта USB и событий DjiFollow, единицы и временные границы: [модель данных](data-model.md#usb-трасса-и-djifollow).
+
+Debug-настройки запуска FOLLOW и поиска сохраняются отдельно по идентификатору практического профиля; восстановление не запускает движение. Подробности — в [прототипе FOLLOW](../development/dji-follow-prototype.md#поиск-по-относительному-направлению).
+
+## Поставщик профиля FOLLOW
+
+Debug-поставщик принимает выбранный пакет в память и связывает Camera2 metadata с кадром по timestamp текущего источника. Повторный импорт отзывает lease; штатный источник хранит RX без sensor timestamp и допускает только интервальную оценку с измеренными ограничениями профиля. Контракт и формат — в [прототипе FOLLOW](../development/dji-follow-prototype.md#импорт-пакета-и-привязка-к-экспозиции).
+
+
+## Практическая запись и допуск FOLLOW
+
+[`BenchMeasurementRecorder` и `BenchMeasurementSnapshot`](../../app/src/debug/java/ru/university/dronecv/diagnostics/BenchMeasurement.kt) ограниченно записывают IMU, B и срез USB. `fitBenchSeries` в [BenchPracticalFit](../../app/src/debug/java/ru/university/dronecv/diagnostics/BenchPracticalFit.kt) проверяет серию и оценивает отклик; `validatePracticalProfile` в [PracticalBenchProfile](../../app/src/debug/java/ru/university/dronecv/diagnostics/PracticalBenchProfile.kt) учитывает ограничения оператора. [`PracticalFollowAuthorization`](../../app/src/debug/java/ru/university/dronecv/follow/FollowSession.kt) проверяется сеансом перед OUT; сеансовые настройки практического FOLLOW описаны в [протоколе](../development/dji-follow-prototype.md#практический-профиль-неподвижного-стенда); [`PracticalGyroAnchor`](../../app/src/debug/java/ru/university/dronecv/follow/PracticalGyroAnchor.kt) устанавливает новый тихий якорь. [Формат записи](data-model.md#стендовая-запись-bench_measurement-v1) и [порядок опыта и ограничения](../development/dji-follow-prototype.md#практический-профиль-неподвижного-стенда).

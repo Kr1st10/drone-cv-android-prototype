@@ -95,6 +95,7 @@ internal fun CameraPreview(
     var bound by remember { mutableStateOf(false) }
     var boundAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
     var boundTimebase by remember { mutableStateOf(CaptureTimebase.UNKNOWN) }
+    var boundEvidenceToken by remember { mutableLongStateOf(0L) }
     var cameraBlocked by remember { mutableStateOf(false) }
     var activationEpoch by remember { mutableLongStateOf(0L) }
 
@@ -158,7 +159,7 @@ internal fun CameraPreview(
             onDispose { }
         } else {
             Log.d("CameraPreview", "Bind viewport=${viewSize.width}x${viewSize.height}, rotation=$rotation")
-            controller.configure(false, currentConfidence)
+            controller.configure(false, currentConfidence, "camera_rebind")
             bound = false
             cameraBlocked = false
             probe.loading = true
@@ -170,6 +171,10 @@ internal fun CameraPreview(
             probe.requestedAf = null; probe.requestedAe = null; probe.requestedStabilization = null
             probe.actualAf = null; probe.actualAe = null; probe.actualStabilization = null
             probe.availableAf = null; probe.availableAe = null; probe.availableStabilization = null
+            val evidenceToken = ExposureEvidenceStore.bind()
+            boundEvidenceToken = evidenceToken
+            val logicalIdRef = java.util.concurrent.atomic.AtomicReference<String?>()
+            val nonLogicalRef = java.util.concurrent.atomic.AtomicReference<Boolean?>()
             val selectedPhysical = probe.physicalId
             val selectionEpoch = probe.selectionEpoch
             val selectedZoom = probe.requestedZoom
@@ -182,7 +187,18 @@ internal fun CameraPreview(
                         result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null
                     val zoom = if (Build.VERSION.SDK_INT >= 30)
                         result.get(CaptureResult.CONTROL_ZOOM_RATIO) else null
+
                     val fps = if (BuildConfig.QNN_DJI_CAMERA) result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE) else null
+
+                    val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                    val sensorCrop = result.get(CaptureResult.SCALER_CROP_REGION)
+                    val stabilization = result.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE)
+                    if (timestamp != null) ExposureEvidenceStore.result(evidenceToken, timestamp, ExposureResult(
+                        logicalIdRef.get(), exposurePhysicalId(logicalIdRef.get(), id, nonLogicalRef.get()), zoom,
+                        sensorCrop?.let { "${it.left},${it.top},${it.right},${it.bottom}" },
+                        stabilization == CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE_OFF &&
+                            result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE) == CaptureResult.LENS_OPTICAL_STABILIZATION_MODE_OFF))
+
                     val requestedAf = request.get(CaptureRequest.CONTROL_AF_MODE)
                     val requestedAe = request.get(CaptureRequest.CONTROL_AE_MODE)
                     val requestedStabilization = request.get(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE)
@@ -209,9 +225,15 @@ internal fun CameraPreview(
             val previewBuilder = Preview.Builder().setTargetRotation(rotation)
             val previewInterop = Camera2Interop.Extender(previewBuilder)
             previewInterop.setSessionCaptureCallback(captureCallback)
+
+            if (BuildConfig.DEBUG && !BuildConfig.QNN_DJI_CAMERA) {
+                previewInterop.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                previewInterop.setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+            }
             val djiResolution = Size(1920, 1440)
             val djiFps = Range(30, 30)
             var preview: Preview? = null
+
             val analysis = ImageAnalysis.Builder()
                 .setTargetRotation(rotation)
                 .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(
@@ -233,7 +255,7 @@ internal fun CameraPreview(
             fun recover(e: Throwable) {
                 if (disposed || probe.selectionEpoch != selectionEpoch || recovering) return
                 recovering = true
-                controller.configure(false, currentConfidence)
+                controller.configure(false, currentConfidence, "camera_rebind")
                 probe.loading = false
                 if (!BuildConfig.QNN_DJI_CAMERA && (selectedPhysical != null || selectedZoom != 1f)) {
                     probe.warning = "Выбранная камера или зум недоступны: ${e.message}. Возврат к 1×."
@@ -286,6 +308,13 @@ internal fun CameraPreview(
                         current.cameraInfo.cameraState.observe(owner, cameraObserver)
                         current.cameraInfo.zoomState.observe(owner, zoomObserver)
                         val logicalId = Camera2CameraInfo.from(current.cameraInfo).cameraId
+                        logicalIdRef.set(logicalId)
+                        nonLogicalRef.set(if (Build.VERSION.SDK_INT >= 28) try {
+                            context.getSystemService(CameraManager::class.java).getCameraCharacteristics(logicalId)
+                                .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.let { capabilities ->
+                                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA !in capabilities
+                                }
+                        } catch (_: Exception) { null } else null)
                         boundTimebase = try {
                             val source = context.getSystemService(CameraManager::class.java)
                                 .getCameraCharacteristics(selectedPhysical ?: logicalId)
@@ -320,9 +349,10 @@ internal fun CameraPreview(
             }, ContextCompat.getMainExecutor(context))
             onDispose {
                 disposed = true
+                ExposureEvidenceStore.unbind(evidenceToken)
                 bound = false
                 if (boundAnalysis === analysis) boundAnalysis = null
-                controller.configure(false, currentConfidence)
+                controller.configure(false, currentConfidence, "camera_rebind")
                 analysis.clearAnalyzer()
                 camera?.cameraInfo?.cameraState?.removeObserver(cameraObserver)
                 camera?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
@@ -331,14 +361,18 @@ internal fun CameraPreview(
         }
     }
 
+
     val active = enabled && resumed && streaming && bound && !cameraBlocked &&
         (!BuildConfig.QNN_DJI_CAMERA || probe.actualZoom?.let { kotlin.math.abs(it - 5f) < 0.01f } == true)
-    DisposableEffect(boundAnalysis, active, activationEpoch, boundTimebase) {
+    DisposableEffect(boundAnalysis, active, activationEpoch, boundTimebase, boundEvidenceToken) {
+
         val analysis = boundAnalysis
         if (active && analysis != null) {
             // A fresh token also rejects callbacks queued before stop/background on the SAME binding.
             val source = controller.newSource()
             val timebase = boundTimebase
+            val evidenceToken = boundEvidenceToken
+            ExposureEvidenceStore.activate(evidenceToken, source)
             controller.configure(true, currentConfidence)
             analysis.setAnalyzer(VisionWorker.executor) { frame ->
                 var handedOff = false
@@ -346,6 +380,11 @@ internal fun CameraPreview(
                     val entryNs = SystemClock.elapsedRealtimeNanos()
                     val captureNs = try { frame.imageInfo.timestamp } catch (_: Exception) { null }
                     val stamp = FrameStamp(captureNs, timebase, entryNs)
+                    if (captureNs != null && timebase == CaptureTimebase.ELAPSED_REALTIME) {
+                        val crop = frame.cropRect
+                        ExposureEvidenceStore.frame(evidenceToken, source, captureNs, frame.width, frame.height,
+                            listOf(crop.left, crop.top, crop.right, crop.bottom), frame.imageInfo.rotationDegrees)
+                    }
                     handedOff = true
                     capture.analyze(frame, source, stamp)
                 } finally {
@@ -354,7 +393,8 @@ internal fun CameraPreview(
                 }
             }
             onDispose {
-                controller.configure(false, currentConfidence)
+                ExposureEvidenceStore.deactivate(evidenceToken, source)
+                controller.configure(false, currentConfidence, "camera_rebind")
                 analysis.clearAnalyzer()
             }
         } else {
@@ -362,7 +402,7 @@ internal fun CameraPreview(
         }
     }
     SideEffect {
-        controller.configure(active, confidence)
+        controller.syncCameraPreview(active, confidence)
     }
     AndroidView(factory = { previewView }, modifier = modifier)
 }

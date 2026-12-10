@@ -54,8 +54,9 @@ internal class DjiRsAttitudeReader(
     @Synchronized
     fun readOnce(timeoutNanos: Long): DjiRsAttitudeExchange {
         require(timeoutNanos > 0)
+        check(nextSequence <= 0xFFFF) { "DJI sequence exhausted" }
         val sequence = nextSequence
-        nextSequence = (sequence + 1) and 0xFFFF
+        nextSequence = sequence + 1
         val request = DjiRsAttitudeCodec.encodeRequest(sequence)
         val events = mutableListOf<Event>()
 

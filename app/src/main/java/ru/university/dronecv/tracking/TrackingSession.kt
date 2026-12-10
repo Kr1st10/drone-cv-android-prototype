@@ -141,6 +141,9 @@ class TrackingSession(
     private var reason: String? = null
     private var closed = false
 
+    internal fun hasAmbiguousYoloMiss(): Boolean =
+        confirmation == ClassConfirmation.MISSED && reason == "yolo_ambiguous_or_other_target"
+
     fun reset(generation: Long, source: Long) {
         check(!closed)
         clearTrack(if (source != this.source) TrackingFailure.STALE_SESSION else TrackingFailure.CANCELLED)

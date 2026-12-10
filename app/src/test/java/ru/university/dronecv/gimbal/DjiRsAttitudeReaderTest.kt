@@ -3,6 +3,7 @@ package ru.university.dronecv.gimbal
 import java.io.IOException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import ru.university.dronecv.gimbal.DjiRsAttitudeExchange.Event.REQUEST_SENT
 import ru.university.dronecv.gimbal.DjiRsAttitudeExchange.Event.RESPONSE_RECEIVED
@@ -139,15 +140,14 @@ class DjiRsAttitudeReaderTest {
         assertEquals(Outcome.TransportError(Operation.RECEIVE, transport.error), receiveFailure.outcome)
     }
 
-    @Test fun advancesTheSequenceAfterWriteFailureAndWrapsAtSixteenBits() {
+    @Test fun advancesTheSequenceAfterWriteFailureAndStopsAtSixteenBits() {
         val wrappingReader = DjiRsAttitudeReader(transport, 0xFFFF, transport::nowNanos)
         transport.failAt = Operation.WRITE
         assertEquals(0xFFFF, wrappingReader.readOnce(TIMEOUT).sequence)
 
         transport.failAt = null
-        transport.replies.add(ReplyAfter(foreignReply))
-        assertEquals(0, wrappingReader.readOnce(TIMEOUT).sequence)
-        assertArrayEquals(bytes("AA 13 00 03 00 00 00 00 00 00 10 BE 0E 02 01 32 93 3C B0"), transport.writes.single())
+        assertThrows(IllegalStateException::class.java) { wrappingReader.readOnce(TIMEOUT) }
+        assertEquals(0, transport.writes.size)
     }
 
     private fun assertReply(reply: DjiRsAttitudeReply) {

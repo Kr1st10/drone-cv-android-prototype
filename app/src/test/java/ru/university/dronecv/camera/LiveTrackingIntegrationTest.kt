@@ -9,6 +9,10 @@ import org.junit.Test
 import ru.university.dronecv.centering.CenteringConfig
 import ru.university.dronecv.detection.Detection
 import ru.university.dronecv.detection.NormalizedBox
+import ru.university.dronecv.diagnostics.shouldFeedFollowAdapter
+import ru.university.dronecv.follow.SearchRequest
+import ru.university.dronecv.follow.SearchStatus
+import ru.university.dronecv.follow.SearchPhase
 import ru.university.dronecv.diagnostics.DiagnosticFrames
 import ru.university.dronecv.diagnostics.DiagnosticReport
 import ru.university.dronecv.diagnostics.DryRunJournal
@@ -75,6 +79,7 @@ class LiveTrackingIntegrationTest {
         var calls = 0
         var backendCloses = 0
         var inferenceError = false
+        var detections = listOf(Detection("drone", .8f, NormalizedBox(.2f, .2f, .4f, .4f)))
         var htpSelected = false
         var warmups = 0
         var warmed = false
@@ -94,7 +99,7 @@ class LiveTrackingIntegrationTest {
                 check(frame.closes == 0)
                 calls++
                 if (inferenceError) error("test infer failure")
-                return LiveInference(listOf(Detection("drone", .8f, NormalizedBox(.2f, .2f, .4f, .4f))),
+                return LiveInference(detections,
                     100, 100, 2.0, 1.0, 1.0, 1.0, htpProfileNodeEvents = if (htpSelected) 1 else null)
             }
             override fun close() { warmed = false; backendCloses++ }
@@ -143,6 +148,122 @@ class LiveTrackingIntegrationTest {
             assertEquals(71.0, signal.confirmationAgeMs!!, 0.0001)
             assertEquals(5.0, signal.captureToSignalMs!!, 0.0001)
         }
+    }
+
+    @Test fun `real YOLO outcome is delivered before replay including empty detections`() {
+        for (detected in listOf(true, false)) {
+            val f = Fixture(); f.start(); f.acquire()
+            if (!detected) f.detections = emptyList()
+            val outcomes = mutableListOf<YoloAnalysisOutcome>()
+            val subscription = checkNotNull(f.controller.observePhysicalCentering({}, {}, {}, outcomes::add))
+            for (ms in 100L..500L step 50) f.frame(ms)
+            f.ml.step(); f.vision.step()
+            assertEquals(1, outcomes.size)
+            assertEquals(YoloAnalysisKind.SUCCESS, outcomes.single().kind)
+            assertEquals(detected, outcomes.single().hasDrone)
+            assertTrue(outcomes.single().key.sequence > 3)
+            assertEquals(f.sources, outcomes.single().key.source)
+            assertNotNull(outcomes.single().stamp.captureNs)
+            if (detected) assertEquals(1, f.ml.size) // replay has not run yet
+            subscription.second.close(); f.controller.close(); f.ml.drain(); f.vision.drain()
+        }
+    }
+
+    @Test fun `discard and detector error never report empty and stale result is suppressed`() {
+        val discarded = Fixture(); discarded.start(); discarded.acquire()
+        val drops = mutableListOf<YoloAnalysisOutcome>()
+        val dropSub = checkNotNull(discarded.controller.observePhysicalCentering({}, {}, {}, drops::add))
+        for (ms in 100L..500L step 50) discarded.frame(ms)
+        discarded.now += 2_000_000_000L; discarded.ml.step(); discarded.vision.step()
+        assertEquals(YoloAnalysisKind.DISCARDED, drops.single().kind)
+        dropSub.second.close(); discarded.controller.close(); discarded.ml.drain(); discarded.vision.drain()
+
+        val failed = Fixture(); failed.start(); failed.acquire(); failed.inferenceError = true
+        val errors = mutableListOf<YoloAnalysisOutcome>()
+        val errorSub = checkNotNull(failed.controller.observePhysicalCentering({}, {}, {}, errors::add))
+        for (ms in 100L..500L step 50) failed.frame(ms)
+        failed.ml.step()
+        assertEquals(YoloAnalysisKind.ERROR, errors.single().kind)
+        errorSub.second.close(); failed.controller.close(); failed.ml.drain(); failed.vision.drain()
+
+        val stale = Fixture(); stale.start(); stale.acquire()
+        val events = mutableListOf<YoloAnalysisOutcome>()
+        val staleSub = checkNotNull(stale.controller.observePhysicalCentering({}, {}, {}, events::add))
+        for (ms in 100L..500L step 50) stale.frame(ms)
+        stale.ml.step(); stale.controller.configure(false, .5f); stale.vision.drain()
+        assertTrue(events.isEmpty())
+        staleSub.second.close(); stale.controller.close(); stale.ml.drain(); stale.vision.drain()
+    }
+
+    @Test fun `search receives actual frames without forwarding target loss to follow`() {
+        val f = Fixture(); f.start(); f.acquire()
+        var observedEmptyFrame = false
+        var followCallbacks = 0
+        val search = SearchRequest(0.0, 0.0)
+        val sub = checkNotNull(f.controller.observePhysicalCentering({}, { signal ->
+            if (signal?.kind == TrackingSampleKind.FRAME && signal.observation.trackId == null) observedEmptyFrame = true
+            if (shouldFeedFollowAdapter(search, SearchStatus(SearchPhase.TRANSIT))) followCallbacks++
+        }, {}))
+        f.flows.last().lose = true
+        f.frame(100)
+        assertTrue(observedEmptyFrame)
+        assertEquals(0, followCallbacks)
+        assertTrue(shouldFeedFollowAdapter(search, SearchStatus(SearchPhase.HANDOFF)))
+        assertTrue(shouldFeedFollowAdapter(null, null))
+        sub.second.close(); f.controller.close(); f.ml.drain(); f.vision.drain()
+    }
+
+    @Test fun `ambiguous YOLO result revokes physical observation before another frame`() {
+        val f = Fixture()
+        f.start()
+        f.acquire()
+        val signals = mutableListOf<TrackingSignal?>()
+        val subscription = checkNotNull(f.controller.observePhysicalCentering({}, { signals += it }, {}))
+        for (ms in 100L..500L step 50) f.frame(ms)
+        assertEquals(1, f.ml.size)
+        f.detections = listOf(Detection("drone", .9f, NormalizedBox(.75f, .2f, .95f, .4f)))
+        f.ml.step()
+        assertNotNull(signals.last())
+        f.vision.step()
+        assertNull(signals.last())
+        subscription.second.close()
+        f.controller.close(); f.ml.drain(); f.vision.drain()
+        assertTrue(f.snapshots.all { it.closes == 1 })
+    }
+
+    @Test fun `simulation observes tracking publications and source invalidation`() {
+        val fixture = Fixture()
+        fixture.start()
+        fixture.acquire()
+        val signals = mutableListOf<TrackingSignal?>()
+        var invalidated = false
+        val observation = checkNotNull(fixture.controller.observeSimulation(
+            yolo = { error("Tracking mode must not publish YOLO signals to the simulator") },
+            lk = { signals += it }, onInvalidated = { invalidated = true }))
+        assertTrue(observation.first.tracking)
+        fixture.frame(99)
+        fixture.vision.drain()
+        assertTrue(signals.any { it?.kind == TrackingSampleKind.FRAME })
+        assertEquals(fixture.controller.state.value.tracking, signals.last())
+        fixture.controller.newSource()
+        assertTrue(invalidated)
+        assertFalse(fixture.controller.withSimulationSource(observation.first) {})
+        observation.second.close()
+        fixture.controller.close()
+    }
+
+    @Test fun `simulation tracking subscription is cancelled by stop and mode change`() {
+        val fixture = Fixture()
+        fixture.start()
+        fixture.acquire()
+        var invalidated = false
+        val observation = checkNotNull(fixture.controller.observeSimulation({}, {}, { invalidated = true }))
+        fixture.controller.configure(false, .5f)
+        assertTrue(invalidated)
+        assertTrue(fixture.controller.setTrackingEnabled(false))
+        assertFalse(fixture.controller.withSimulationSource(observation.first) {})
+        observation.second.close()
+        fixture.controller.close()
     }
 
     @Test fun `tracking pilot warms each run and records backend, ORT and LK separately`() {
