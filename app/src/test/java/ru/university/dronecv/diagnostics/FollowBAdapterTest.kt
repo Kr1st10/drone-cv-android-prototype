@@ -1,0 +1,107 @@
+package ru.university.dronecv.diagnostics
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import ru.university.dronecv.camera.CaptureTimebase
+import ru.university.dronecv.camera.FrameStamp
+import ru.university.dronecv.camera.TrackingSampleKind
+import ru.university.dronecv.camera.TrackingSignal
+import ru.university.dronecv.follow.FollowDecision
+import ru.university.dronecv.follow.FollowReason
+import ru.university.dronecv.follow.FollowState
+import ru.university.dronecv.tracking.*
+
+class FollowBAdapterTest {
+    private val t = 10_000_000_000L
+    private fun frame(sequence: Long = 1, clock: CaptureTimebase = CaptureTimebase.ELAPSED_REALTIME, yolo: Long = t): TrackingSignal {
+        val stamp = FrameStamp(t + sequence * 1_000_000, clock, t + sequence * 1_000_000)
+        val key = FrameKey(1, 2, sequence)
+        val estimate = TrackEstimate(TrackBox(140.0, 20.0, 160.0, 40.0), TrackQuality(8, 10, 0.1, 0.9))
+        return TrackingSignal(TrackingObservation(key, stamp, VisualPhase.TRACKING, 1, estimate,
+            ClassConfirmation.CONFIRMED, 0.9f, FrameStamp(yolo, clock, yolo), null, FrameKey(1, 2, 1)),
+            TrackingSampleKind.FRAME, 200, 100, stamp.analyzerEntryNs, 0.0)
+    }
+
+    @Test fun lossIsPublishedBeforeNextFrameAndExpiryDoesNotNeedNewFrames() {
+        var now = t + 10_000_000
+        val events = mutableListOf<String>()
+        val adapter = FollowBAdapter(2, { now },
+            { events += "start"; FollowDecision(FollowState.STOPPED, FollowReason.PROFILE_REQUIRED, epoch = 5) },
+            { value, revision -> events += "frame:${value.sequence}:$revision:${value.epoch}:${value.error}" },
+            { events += "loss:$it" })
+        adapter.accept(frame())
+        adapter.accept(null)
+        now = t + 15_000_000
+        adapter.accept(frame(12))
+        adapter.accept(frame(12, yolo = t + 11_000_000))
+        now = t + 300_000_000
+        adapter.expire()
+        assertEquals(listOf("start", "frame:1:0:5:0.25", "loss:1", "start", "frame:12:1:5:0.25", "loss:2"), events)
+    }
+
+    @Test fun exposureGeometryChangesRevokeEvenWhenFrameDimensionsStayTheSame() {
+        var now = t + 10_000_000
+        var geometry = "camera-a-crop-zoom-1"
+        val events = mutableListOf<String>()
+        val adapter = FollowBAdapter(2, { now },
+            { context -> events += "start:${context.geometry}"; FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+            { _, _ -> events += "frame" }, { events += "loss" }, { geometry })
+        adapter.accept(frame())
+        geometry = "camera-a-crop-zoom-2"
+        adapter.accept(frame(2))
+        now = t + 20_000_000
+        adapter.accept(frame(15, yolo = t + 11_000_000))
+        assertEquals(listOf("start:camera-a-crop-zoom-1", "frame", "loss",
+            "start:camera-a-crop-zoom-2", "frame"), events)
+    }
+
+    @Test fun unsynchronizedClockNeverPublishesFrame() {
+        val events = mutableListOf<String>()
+        val adapter = FollowBAdapter(2, { t + 10_000_000 },
+            { events += "start"; FollowDecision(FollowState.STOPPED, FollowReason.PROFILE_REQUIRED) },
+            { _, _ -> events += "frame" }, { events += "loss" })
+        adapter.accept(frame(clock = CaptureTimebase.UNKNOWN))
+        assertEquals(emptyList<String>(), events)
+    }
+
+    @Test fun ambiguousMissRevokesWhileOrdinaryMissKeepsOriginalConfirmation() {
+        val events = mutableListOf<String>()
+        val adapter = FollowBAdapter(2, { t + 10_000_000 },
+            { FollowDecision(FollowState.STOPPED, FollowReason.PROFILE_REQUIRED, epoch = 5) },
+            { value, _ -> events += "frame:${value.confirmationNs}" }, { events += "loss:$it" })
+        val first = frame()
+        adapter.accept(first)
+        val missed = frame(2).let { it.copy(observation = it.observation.copy(
+            classification = ClassConfirmation.MISSED, reason = "yolo_no_match")) }
+        adapter.accept(missed)
+        val ambiguous = frame(3).let { it.copy(observation = it.observation.copy(
+            classification = ClassConfirmation.MISSED, reason = "yolo_ambiguous_or_other_target")) }
+        adapter.accept(ambiguous)
+        assertEquals(listOf("frame:$t", "frame:$t", "loss:1"), events)
+    }
+    @Test fun sameObservationCarriesNormalizedVerticalError() {
+        var received: Double? = null
+        val adapter = FollowBAdapter(2, { t + 10_000_000 },
+            { FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+            { value, _ -> received = value.verticalError }, { _ -> })
+        adapter.accept(frame())
+        assertEquals(-0.2, checkNotNull(received), 1e-12)
+    }
+
+    @Test fun handoffBarrierRequiresBothFreshCaptureAndConfirmation() {
+        var barrier=Long.MAX_VALUE
+        val events=mutableListOf<String>()
+        val adapter=FollowBAdapter(2,{t+30_000_000},
+            { events += "start";FollowDecision(FollowState.ACQUIRE,FollowReason.WAITING,epoch=5) },
+            { _,_ -> events += "frame" }, { events += "loss" }, captureAfterNs={barrier})
+        adapter.accept(frame(1,yolo=t))
+        assertEquals(emptyList<String>(),events)
+        barrier=t+10_000_000
+        adapter.accept(frame(11,yolo=t+9_000_000))
+        adapter.accept(frame(12,yolo=t+10_000_000))
+        assertEquals(emptyList<String>(),events)
+        adapter.accept(frame(13,yolo=t+11_000_000))
+        assertEquals(listOf("start","frame"),events)
+    }
+
+}
