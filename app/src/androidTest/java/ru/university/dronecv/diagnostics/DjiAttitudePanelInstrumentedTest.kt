@@ -4,6 +4,9 @@ import android.app.Application
 import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +20,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -76,8 +80,8 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") },
                 initialSequence = 0x1234, prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             expectCenteringStop(model, CenteringStop.ERROR)
@@ -101,8 +105,8 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") },
                 initialSequence = 0x1234, prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             expectCenteringStop(model, CenteringStop.STOPPED)
@@ -121,8 +125,8 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") },
                 initialSequence = 0x1234, prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             expectCenteringStop(model, CenteringStop.ERROR)
@@ -138,9 +142,9 @@ class DjiAttitudePanelInstrumentedTest {
         usb.advanceClock = fixture::tick
         val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
             nowNs = { fixture.now }, initialSequence = 0x1234)
-        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(fixture.controller, true, model) } } }
         try {
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             listOf(87.0, 83.0, 79.0, 75.0, 71.0, 67.0, 63.0).forEachIndexed { index, x ->
                 compose.runOnIdle { fixture.tick(20_000_000); fixture.center = x; fixture.publish() }
@@ -191,10 +195,10 @@ class DjiAttitudePanelInstrumentedTest {
         }
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
         compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-            MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) }
+            MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(fixture.controller, true, model) } }
         } }
         try {
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             compose.runOnIdle { fixture.tick(20_000_000); fixture.center = 80.0; fixture.publish() }
             compose.waitUntil(8_000) { first.closed == 1 }
@@ -296,9 +300,9 @@ class DjiAttitudePanelInstrumentedTest {
         usb.advanceClock = fixture::tick
         val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
             nowNs = { fixture.now }, initialSequence = 0x1234)
-        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(fixture.controller, true, model) } } }
         try {
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             compose.runOnIdle { fixture.tick(); fixture.center = 50.0; fixture.publish() }
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
@@ -323,9 +327,9 @@ class DjiAttitudePanelInstrumentedTest {
         usb.advanceClock = fixture::tick
         val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
             nowNs = { fixture.now }, initialSequence = 0x1234)
-        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(fixture.controller, true, model) } } }
         try {
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             compose.runOnIdle { fixture.tick(); fixture.publish() }
             held.awaitReading()
@@ -364,9 +368,9 @@ class DjiAttitudePanelInstrumentedTest {
         usb.advanceClock = fixture::tick
         val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
             nowNs = { fixture.now }, initialSequence = 0x1234)
-        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(fixture.controller, true, model) } } }
         try {
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             compose.runOnIdle { fixture.tick(); fixture.publish() }
             held.awaitReading()
@@ -390,9 +394,9 @@ class DjiAttitudePanelInstrumentedTest {
         usb.advanceClock = fixture::tick
         val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
             nowNs = { fixture.now }, initialSequence = 0x1234)
-        compose.setContent { MaterialTheme { PhysicalCenteringControls(fixture.controller, true, model) } }
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(fixture.controller, true, model) } } }
         try {
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             compose.runOnIdle { fixture.tick(); fixture.publish() }
             held.awaitReading()
@@ -416,10 +420,10 @@ class DjiAttitudePanelInstrumentedTest {
             usb
         }
 
-        button().performClick()
+        button().performScrollTo().performClick()
         button().assertIsNotEnabled()
         turnButton().assertIsNotEnabled()
-        compose.onNodeWithText("Читаем углы DJI…").assertIsDisplayed()
+        compose.onNodeWithText("Читаем углы DJI…").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             model.readOnce()
             model.turnOnce()
@@ -442,10 +446,10 @@ class DjiAttitudePanelInstrumentedTest {
             usb
         }
 
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         turnButton().assertIsNotEnabled()
         button().assertIsNotEnabled()
-        compose.onNodeWithText("Выполняем один поворот DJI…").assertIsDisplayed()
+        compose.onNodeWithText("Выполняем один поворот DJI…").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             model.turnOnce()
             model.readOnce()
@@ -474,10 +478,10 @@ class DjiAttitudePanelInstrumentedTest {
         }
         val model = DjiAttitudeViewModel(app, { WeActConnection(usb) { error("Unexpected reconnect") } },
             nowNs = { fixture.now }, initialSequence = 0x1234)
-        compose.setContent { MaterialTheme { Column { DjiAttitudePanel(model, fixture.controller, frames) } } }
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { DjiAttitudePanel(model, fixture.controller, frames) } } }
         try {
             compose.runOnIdle { fixture.tick(); fixture.publish() }
-            turnButton().performClick()
+            turnButton().performScrollTo().performClick()
             compose.runOnIdle { fixture.center = 85.0 }
             compose.waitUntil(8_000) {
                 compose.runOnIdle { fixture.tick(); fixture.publish() }
@@ -515,7 +519,7 @@ class DjiAttitudePanelInstrumentedTest {
             usb
         }
 
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         try {
             reply.awaitReading()
             closePanel()
@@ -524,7 +528,7 @@ class DjiAttitudePanelInstrumentedTest {
             reopenPanel()
             turnButton().assertIsNotEnabled()
             button().assertIsNotEnabled()
-            compose.onNodeWithText("Завершаем обмен с DJI…").assertIsDisplayed()
+            compose.onNodeWithText("Завершаем обмен с DJI…").performScrollTo().assertIsDisplayed()
         } finally {
             reply.release.countDown()
             finishClose.countDown()
@@ -532,12 +536,12 @@ class DjiAttitudePanelInstrumentedTest {
 
         expectTurn("Не отправлена")
         expectTransmission("Не начата")
-        compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
+        compose.onNodeWithText("Попытка поворота отменена").performScrollTo().assertIsDisplayed()
         assertEquals(0L, reply.returned.count)
         usb.assertWrites(request, closeCan = false)
         assertEquals(1, opened.get())
 
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         expect("Адаптер WeAct не найден", firmware = false)
         assertEquals(2, opened.get())
     }
@@ -546,7 +550,7 @@ class DjiAttitudePanelInstrumentedTest {
         val usb = FakeWeAct()
         val permission = CompletableDeferred<Continuation<SerialIo>>()
         show(usb) { suspendCoroutine { permission.complete(it) } }
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         val grant = runBlocking { withTimeout(5_000) { permission.await() } }
         try {
             closePanel()
@@ -557,7 +561,7 @@ class DjiAttitudePanelInstrumentedTest {
 
         expectTurn("Не отправлена", firmware = false)
         expectTransmission("Не начата")
-        compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
+        compose.onNodeWithText("Попытка поворота отменена").performScrollTo().assertIsDisplayed()
         assertEquals(emptyList<String>(), usb.writes)
         assertEquals(1, usb.closed)
     }
@@ -566,14 +570,14 @@ class DjiAttitudePanelInstrumentedTest {
         val reply = HeldReply(yawCommand.last())
         val usb = turnUsb(heldReply = reply)
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         reply.awaitReading()
         closePanel()
         reopenPanel()
 
         expectTurn("Подтверждение не получено")
         expectTransmission("Подтверждена")
-        compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
+        compose.onNodeWithText("Попытка поворота отменена").performScrollTo().assertIsDisplayed()
         usb.assertWrites(request + yawCommand, closeCan = false)
     }
 
@@ -581,21 +585,21 @@ class DjiAttitudePanelInstrumentedTest {
         val reply = HeldReply(afterRequest.last())
         val usb = turnUsb(heldReply = reply)
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         reply.awaitReading()
         closePanel()
         reopenPanel()
 
         expectTurn("Принята")
         expectTransmission("Подтверждена")
-        compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
+        compose.onNodeWithText("Попытка поворота отменена").performScrollTo().assertIsDisplayed()
         usb.assertWrites(request + yawCommand + afterRequest, closeCan = false)
     }
 
     @Test fun showsAcceptedCommandWithZeroMeasuredMovement() {
         val usb = turnUsb(after = unchangedYawReply)
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Принята", String.format(Locale.getDefault(), "%.1f°", 0.0))
         usb.assertWrites(request + yawCommand + afterRequest)
@@ -604,10 +608,10 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun stopsOnPositionTimeoutWithoutReadingAgainOrRepeatingTheCommand() {
         val usb = turnUsb(ack = null)
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Подтверждение не получено")
-        compose.onNodeWithText("DJI не подтвердил команду за 2 с").assertIsDisplayed()
+        compose.onNodeWithText("DJI не подтвердил команду за 2 с").performScrollTo().assertIsDisplayed()
         usb.assertWrites(request + yawCommand)
         assertEquals(2_000_000_000L, usb.nowNs)
     }
@@ -615,20 +619,20 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun baselineTimeoutStopsBeforeAnyPositionCommand() {
         val usb = FakeWeAct()
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Не отправлена")
-        compose.onNodeWithText("Исходный угол: DJI не ответил").assertIsDisplayed()
+        compose.onNodeWithText("Исходный угол: DJI не ответил").performScrollTo().assertIsDisplayed()
         usb.assertExchange()
     }
 
     @Test fun postMovementReadTimeoutKeepsTheConfirmation() {
         val usb = turnUsb()
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Принята")
-        compose.onNodeWithText("Угол после поворота: DJI не ответил").assertIsDisplayed()
+        compose.onNodeWithText("Угол после поворота: DJI не ответил").performScrollTo().assertIsDisplayed()
         usb.assertWrites(request + yawCommand + afterRequest)
     }
 
@@ -638,7 +642,7 @@ class DjiAttitudePanelInstrumentedTest {
             moreReplies = mapOf(retryRequest.last() to unchangedYawReply + retryYawReply),
         )
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Принята")
         usb.assertWrites(request + yawCommand + afterRequest.take(2))
@@ -650,7 +654,7 @@ class DjiAttitudePanelInstrumentedTest {
             retryRequest.last() to retryYawReply,
         ))
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Принята")
         usb.assertWrites(request + yawCommand + afterRequest, closeCan = false)
@@ -673,7 +677,7 @@ class DjiAttitudePanelInstrumentedTest {
             }
         }
         showConnection(original, open = usb::open)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectReconnect()
         assertTrue("WeAct absence was not observed", missing.await(5, TimeUnit.SECONDS))
@@ -695,7 +699,7 @@ class DjiAttitudePanelInstrumentedTest {
             listOf(if (original.closed == 0) originalDevice else returnedDevice)
         }
         showConnection(original, open = usb::open)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Принята", String.format(Locale.getDefault(), "%+.1f°", 2.7))
         original.assertWrites(request + yawCommand + afterRequest.take(2))
@@ -710,11 +714,11 @@ class DjiAttitudePanelInstrumentedTest {
             if (original.closed == 0) listOf(originalDevice, otherDevice) else listOf(otherDevice)
         }
         showConnection(original, reconnectTimeoutMs = 1_500, open = usb::open)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectReconnect()
         expectTurn("Принята")
-        compose.onNodeWithText("Истекло время ожидания исходного WeAct").assertIsDisplayed()
+        compose.onNodeWithText("Истекло время ожидания исходного WeAct").performScrollTo().assertIsDisplayed()
         original.assertWrites(request + yawCommand + afterRequest.take(2))
         otherDevice.assertUnused()
     }
@@ -727,10 +731,10 @@ class DjiAttitudePanelInstrumentedTest {
             if (original.closed == 0) listOf(originalDevice, otherDevice) else listOf(otherDevice)
         }
         showConnection(original, open = usb::open)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Принята")
-        compose.onNodeWithText("Не удалось однозначно определить исходный WeAct").assertIsDisplayed()
+        compose.onNodeWithText("Не удалось однозначно определить исходный WeAct").performScrollTo().assertIsDisplayed()
         original.assertWrites(request + yawCommand + afterRequest.take(2))
         otherDevice.assertUnused()
     }
@@ -739,10 +743,10 @@ class DjiAttitudePanelInstrumentedTest {
         val original = turnUsb(detachOn = afterRequest[1])
         val reconnected = FakeWeAct()
         showReconnecting(original) { reconnected }
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Принята")
-        compose.onNodeWithText("Угол после поворота: DJI не ответил").assertIsDisplayed()
+        compose.onNodeWithText("Угол после поворота: DJI не ответил").performScrollTo().assertIsDisplayed()
         original.assertWrites(request + yawCommand + afterRequest.take(2))
         reconnected.assertWrites(retryRequest)
         assertEquals(2_000_000_000L, reconnected.nowNs)
@@ -757,11 +761,11 @@ class DjiAttitudePanelInstrumentedTest {
             try { grant.await() } finally { notifyUsbPermissionRequest(false) }
             returned
         }
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         val prompt = "Подтвердите доступ к WeAct в Android"
         compose.waitUntil(5_000) { compose.onAllNodesWithText(prompt).fetchSemanticsNodes().isNotEmpty() }
         SystemClock.sleep(10_500)
-        compose.onNodeWithText(prompt).assertIsDisplayed()
+        compose.onNodeWithText(prompt).performScrollTo().assertIsDisplayed()
         grant.complete(Unit)
         expectTurn("Принята", String.format(Locale.getDefault(), "%+.1f°", 2.7))
         original.assertWrites(request + yawCommand + afterRequest.take(2))
@@ -782,7 +786,7 @@ class DjiAttitudePanelInstrumentedTest {
             try { response.await() } finally { notifyUsbPermissionRequest(false) }
             throw WeActUsbException(issue)
         }
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Подтвердите доступ к WeAct в Android").fetchSemanticsNodes().isNotEmpty() }
         response.complete(Unit)
         expect(expected)
@@ -797,7 +801,7 @@ class DjiAttitudePanelInstrumentedTest {
             try { CompletableDeferred<Unit>().await() } finally { released.complete(Unit) }
             error("cancelled")
         }
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Подтвердите доступ к WeAct в Android").fetchSemanticsNodes().isNotEmpty() }
         closePanel()
         runBlocking { withTimeout(5_000) { released.await() } }
@@ -815,7 +819,7 @@ class DjiAttitudePanelInstrumentedTest {
             openings.incrementAndGet()
             suspendCoroutine { permission.complete(it) }
         }
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
         val grant = runBlocking { withTimeout(5_000) { permission.await() } }
         try {
             expectReconnect()
@@ -827,7 +831,7 @@ class DjiAttitudePanelInstrumentedTest {
 
         expectTurn("Принята")
         expectTransmission("Подтверждена")
-        compose.onNodeWithText("Попытка поворота отменена").assertIsDisplayed()
+        compose.onNodeWithText("Попытка поворота отменена").performScrollTo().assertIsDisplayed()
         original.assertWrites(request + yawCommand + afterRequest.take(2))
         assertEquals(1, openings.get())
         assertEquals(emptyList<String>(), reconnected.writes)
@@ -837,7 +841,7 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun rejectedPositionCommandStopsBeforeMeasuringAgain() {
         val usb = turnUsb(ack = positionRejected)
         show(usb)
-        turnButton().performClick()
+        turnButton().performScrollTo().performClick()
 
         expectTurn("Отклонена (код 2)")
         usb.assertWrites(request + yawCommand)
@@ -846,7 +850,7 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun showsFirmwareWhenDjiTimesOut() {
         val usb = FakeWeAct()
         show(usb)
-        button().performClick()
+        button().performScrollTo().performClick()
         expect("DJI не ответил")
         compose.onNodeWithText("WeAct не подтвердил передачу CAN").assertDoesNotExist()
         usb.assertExchange()
@@ -864,7 +868,7 @@ class DjiAttitudePanelInstrumentedTest {
     private fun assertUnconfirmedCanTransmission(canAck: String?) {
         val usb = FakeWeAct(firstCanAck = canAck)
         show(usb)
-        button().performClick()
+        button().performScrollTo().performClick()
         expect(if (canAck == null) "Тайм-аут подтверждения передачи CAN от WeAct" else "WeAct отклонил передачу CAN")
         compose.onNodeWithText("DJI не ответил").assertDoesNotExist()
         assertEquals(setupCommands + request.first(), usb.writes)
@@ -883,7 +887,7 @@ class DjiAttitudePanelInstrumentedTest {
         val reply = HeldReply(request.last())
         val usb = FakeWeAct(heldReply = reply, acknowledgeClose = acknowledgeClose)
         val scope = show(usb).viewModelScope
-        button().performClick()
+        button().performScrollTo().performClick()
         try {
             reply.awaitReading()
         } finally {
@@ -897,7 +901,7 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun reportsBadCrcAndClosesUsb() {
         val usb = FakeWeAct(validReply.replace("t2222F589", "t2222F588"))
         show(usb)
-        button().performClick()
+        button().performScrollTo().performClick()
         expect("Некорректный ответ DJI (FRAME_CRC)")
         usb.assertExchange()
     }
@@ -905,7 +909,7 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun closesUsbEvenWhenCanOpenAndItsCleanupFail() {
         val usb = FakeWeAct(failOn = { command, writes -> command == "O" || (command == "C" && "O" in writes) })
         show(usb)
-        button().performClick()
+        button().performScrollTo().performClick()
         expect("Ошибка обмена через WeAct")
         assertEquals(setupCommands, usb.writes)
         assertEquals(1, usb.closed)
@@ -914,7 +918,7 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun reportsDetachDuringCanAndClosesUsb() {
         val usb = FakeWeAct(detachOn = request.first())
         show(usb)
-        button().performClick()
+        button().performScrollTo().performClick()
         expect("Адаптер WeAct отключён")
         assertEquals(setupCommands + request.first(), usb.writes)
         assertEquals(1, usb.closed)
@@ -922,13 +926,13 @@ class DjiAttitudePanelInstrumentedTest {
 
     @Test fun reportsMissingAdapter() {
         show { throw WeActUsbException(WeActUsbIssue.ABSENT) }
-        button().performClick()
+        button().performScrollTo().performClick()
         expect("Адаптер WeAct не найден", firmware = false)
     }
 
     @Test fun reportsDeniedPermission() {
         show { throw WeActUsbException(WeActUsbIssue.ACCESS_DENIED) }
-        button().performClick()
+        button().performScrollTo().performClick()
         expect("Доступ к WeAct не предоставлен", firmware = false)
     }
 
@@ -948,12 +952,12 @@ class DjiAttitudePanelInstrumentedTest {
             }
             compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
             compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                MaterialTheme { Column {
+                MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
                     PhysicalCenteringControls(controller, yoloReady = true, model = model)
                     PhysicalCenteringReadings(model)
                 } }
             } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.detail == "Подтвердите доступ к WeAct в Android" }
             compose.runOnIdle {
                 owner.registry.currentState = Lifecycle.State.STARTED
@@ -977,7 +981,7 @@ class DjiAttitudePanelInstrumentedTest {
             assertEquals(setupCommands, usb.writes)
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             usb.assertWrites(request + centerCommand + afterRequest + settledRequest)
         }
@@ -992,8 +996,8 @@ class DjiAttitudePanelInstrumentedTest {
                 notifyUsbPermissionRequest(true)
                 try { suspendCoroutine { permission.complete(it) } } finally { notifyUsbPermissionRequest(false) }
             })
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             val response = runBlocking { withTimeout(5_000) { permission.await() } }
             compose.runOnIdle {
                 controller.configure(false, 0.5f, "activity_paused")
@@ -1023,10 +1027,10 @@ class DjiAttitudePanelInstrumentedTest {
                 notifyUsbPermissionRequest(true)
                 try { suspendCoroutine { permission.complete(it) } } finally { notifyUsbPermissionRequest(false) }
             })
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             val response = runBlocking { withTimeout(5_000) { permission.await() } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             response.resume(WeActConnection(usb) { error("Unexpected reconnect") })
             expectCenteringStop(model, CenteringStop.STOPPED)
             assertTrue(!model.centering.value.ready)
@@ -1039,13 +1043,13 @@ class DjiAttitudePanelInstrumentedTest {
         centeringController().use { controller ->
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { throw WeActUsbException(WeActUsbIssue.ACCESS_DENIED) })
-            compose.setContent { MaterialTheme { Column {
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
                 PhysicalCenteringControls(controller, true, model)
                 PhysicalCenteringReadings(model)
             } } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.ERROR)
-            compose.onNodeWithText("Доступ к WeAct не предоставлен").assertIsDisplayed()
+            compose.onNodeWithText("Доступ к WeAct не предоставлен").performScrollTo().assertIsDisplayed()
             assertTrue(!model.centering.value.ready)
         }
     }
@@ -1085,11 +1089,11 @@ class DjiAttitudePanelInstrumentedTest {
                 try { grant.await() } finally { notifyUsbPermissionRequest(false) }
                 WeActConnection(usb) { error("Unexpected reconnect") }
             }, initialSequence = 0x1234)
-            compose.setContent { MaterialTheme { Column {
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
                 PhysicalCenteringControls(controller, yoloReady = true, model = model)
                 PhysicalCenteringReadings(model)
             } } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.detail == "Подтвердите доступ к WeAct в Android" }
             assertEquals(0, usb.writes.size)
             grant.complete(Unit)
@@ -1097,7 +1101,7 @@ class DjiAttitudePanelInstrumentedTest {
             fun frame(x: Float?) = publishCenteringFrame(controller, x, SystemClock.elapsedRealtimeNanos())
             frame(0.5f)
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
-            compose.onNodeWithText("DJI · По горизонтали в центре · ожидание кадра · шагов: 0").assertIsDisplayed()
+            compose.onNodeWithText("DJI · По горизонтали в центре · ожидание кадра · шагов: 0").performScrollTo().assertIsDisplayed()
             assertEquals(setupCommands, usb.writes)
             frame(0.78f)
             compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
@@ -1107,7 +1111,7 @@ class DjiAttitudePanelInstrumentedTest {
             assertEquals(0, model.centering.value.completedSteps)
             frame(null)
             expectCenteringStop(model, CenteringStop.TARGET_LOST)
-            compose.onNodeWithText("DJI · Цель потеряна · шагов: 0").assertIsDisplayed()
+            compose.onNodeWithText("DJI · Цель потеряна · шагов: 0").performScrollTo().assertIsDisplayed()
             compose.waitUntil(8_000) { usb.closed == 1 }
             assertEquals(setupCommands + request + centerCommand + afterRequest + settledRequest + "C", usb.writes)
             frame(0.78f)
@@ -1132,11 +1136,11 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
                 prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { Column {
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
                 PhysicalCenteringControls(controller, true, model)
                 PhysicalCenteringReadings(model)
             } } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             assertEquals(0, originalDevice.openCount)
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
@@ -1148,7 +1152,7 @@ class DjiAttitudePanelInstrumentedTest {
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 && returned.closed == 2 }
             assertEquals(setupCommands + secondStepRequests + "C", returned.writes)
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             assertEquals(setupCommands + secondStepRequests + "C", returned.writes)
             assertEquals(2, returned.closed)
@@ -1185,9 +1189,9 @@ class DjiAttitudePanelInstrumentedTest {
             }
             compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
             compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                MaterialTheme { PhysicalCenteringControls(controller, true, model) }
+                MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } }
             } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             compose.waitUntil(8_000) { first.closed == 1 }
@@ -1212,7 +1216,7 @@ class DjiAttitudePanelInstrumentedTest {
             assertTrue(returned.writes.isEmpty())
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             assertEquals(1, returned.writes.count { it == centerCommand.first() })
         }
@@ -1237,11 +1241,11 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1226,
                 reconnectTimeoutMs = if (outcome == "timeout") 400 else 5_000, prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { Column {
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
                 PhysicalCenteringControls(controller, true, model)
                 PhysicalCenteringReadings(model)
             } } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             compose.waitUntil(8_000) { first.closed == 1 }
@@ -1257,8 +1261,8 @@ class DjiAttitudePanelInstrumentedTest {
                     assertEquals("Истекло время ожидания исходного WeAct", model.centering.value.detail)
                 }
                 "stop" -> {
-                    compose.onNodeWithText("Ожидаем подключения WeAct…").assertIsDisplayed()
-                    compose.onNodeWithTag("physical-centering-toggle").performClick()
+                    compose.onNodeWithText("Ожидаем подключения WeAct…").performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
                     expectCenteringStop(model, CenteringStop.STOPPED)
                     assertEquals(null, model.centering.value.detail)
                     compose.onNodeWithText("Ожидаем подключения WeAct…").assertDoesNotExist()
@@ -1278,7 +1282,7 @@ class DjiAttitudePanelInstrumentedTest {
                     assertTrue(returned.writes.isEmpty())
                     publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
                     compose.waitUntil(8_000) { model.centering.value.completedSteps == 1 }
-                    compose.onNodeWithTag("physical-centering-toggle").performClick()
+                    compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
                     expectCenteringStop(model, CenteringStop.STOPPED)
                     assertEquals(1, returned.writes.count { it == centerCommand.first() })
                 }
@@ -1301,13 +1305,13 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
                 prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             compose.waitUntil(8_000) { first.closed == 1 }
             devices.set(emptyList())
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             devices.set(listOf(later))
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
@@ -1329,8 +1333,8 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
                 reconnectTimeoutMs = 400, prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             expectCenteringStop(model, CenteringStop.ERROR)
@@ -1349,8 +1353,8 @@ class DjiAttitudePanelInstrumentedTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
             val model = DjiAttitudeViewModel(app, { error("Unexpected eager open") }, initialSequence = 0x1234,
                 prepareWeAct = usb::prepare)
-            compose.setContent { MaterialTheme { PhysicalCenteringControls(controller, true, model) } }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { PhysicalCenteringControls(controller, true, model) } } }
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             compose.waitUntil(8_000) { model.centering.value.ready }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             expectCenteringStop(model, CenteringStop.ERROR)
@@ -1383,7 +1387,7 @@ class DjiAttitudePanelInstrumentedTest {
 
             publishCenteringFrame(controller, 0.5f, SystemClock.elapsedRealtimeNanos())
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             usb.assertWrites(request + centerCommand + afterRequest + settledRequest + secondStepRequests)
             assertEquals(1, opened.get())
@@ -1394,7 +1398,7 @@ class DjiAttitudePanelInstrumentedTest {
     @Test fun centeringStopsWithoutMovementWhenTheLatestFrameIsCenteredDuringYawRead() {
         withFrameDuringYawRead(latestX = 0.5f) { model, usb, _ ->
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             assertEquals(0, model.centering.value.completedSteps)
             assertTrue(model.centering.value.steps.isEmpty())
@@ -1412,7 +1416,7 @@ class DjiAttitudePanelInstrumentedTest {
             assertEquals(-2.8, checkNotNull(step.command.yawDelta), 0.0)
             publish(0.5f)
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             usb.assertWrites(request + secondStepRequests.take(3) + leftCommand + secondStepRequests.takeLast(6))
         }
@@ -1424,7 +1428,7 @@ class DjiAttitudePanelInstrumentedTest {
             assertEquals(CenteringDirection.RIGHT, model.centering.value.steps.single().direction)
             publish(0.5f)
             compose.waitUntil(8_000) { model.centering.value.hold == CenteringStop.CENTERED }
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             usb.assertWrites(request + centerCommand + afterRequest + settledRequest)
         }
@@ -1530,7 +1534,7 @@ class DjiAttitudePanelInstrumentedTest {
             val model = showCentering(controller) { WeActConnection(usb) { error("Unexpected reconnect") } }
             publishCenteringFrame(controller, 0.78f, SystemClock.elapsedRealtimeNanos())
             held.awaitReading()
-            compose.onNodeWithTag("physical-centering-toggle").performClick()
+            compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
             expectCenteringStop(model, CenteringStop.STOPPED)
             assertEquals(0, model.centering.value.completedSteps)
             assertEquals("Принята", model.centering.value.steps.single().command.confirmation)
@@ -1567,14 +1571,14 @@ class DjiAttitudePanelInstrumentedTest {
         val model = DjiAttitudeViewModel(app, open, nowNs = nowNs, initialSequence = 0x1234)
         compose.setContent {
             MaterialTheme {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     PhysicalCenteringControls(controller, yoloReady = true, model = model)
                     PhysicalCenteringReadings(model)
                     DjiAttitudePanel(model)
                 }
             }
         }
-        compose.onNodeWithTag("physical-centering-toggle").performClick()
+        compose.onNodeWithTag("physical-centering-toggle").performScrollTo().performClick()
         compose.waitUntil(8_000) { model.centering.value.ready }
         return model
     }
@@ -1606,7 +1610,7 @@ class DjiAttitudePanelInstrumentedTest {
             reconnectTimeoutMs = reconnectTimeoutMs,
         )
         compose.setContent {
-            MaterialTheme { Column { if (panelVisible.value) DjiAttitudePanel(model) } }
+            MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) { if (panelVisible.value) DjiAttitudePanel(model) } }
         }
         return model
     }
@@ -1636,19 +1640,19 @@ class DjiAttitudePanelInstrumentedTest {
 
     private fun expectTurn(confirmation: String, delta: String = "Не измерен", firmware: Boolean = true) {
         expect("Команда DJI: $confirmation", firmware)
-        compose.onNodeWithText("Фактический поворот (yaw): $delta").assertIsDisplayed()
+        compose.onNodeWithText("Фактический поворот (yaw): $delta").performScrollTo().assertIsDisplayed()
         turnButton().assertIsEnabled()
     }
 
     private fun expectTransmission(value: String) =
-        compose.onNodeWithText("Передача WeAct: $value").assertIsDisplayed()
+        compose.onNodeWithText("Передача WeAct: $value").performScrollTo().assertIsDisplayed()
 
     private fun expect(value: String, firmware: Boolean = true) {
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("Прочитать углы DJI") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText(value).assertIsDisplayed()
-        if (firmware) compose.onNodeWithText(version).assertIsDisplayed()
+        compose.onNodeWithText(value).performScrollTo().assertIsDisplayed()
+        if (firmware) compose.onNodeWithText(version).performScrollTo().assertIsDisplayed()
         else compose.onNodeWithText(version).assertDoesNotExist()
         button().assertIsEnabled()
     }
@@ -1656,9 +1660,9 @@ class DjiAttitudePanelInstrumentedTest {
     private fun expectReconnect() {
         val waiting = "Ожидаем подключения WeAct…"
         compose.waitUntil(5_000) { compose.onAllNodesWithText(waiting).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(waiting).assertIsDisplayed()
-        compose.onNodeWithText("Команда DJI: Принята").assertIsDisplayed()
-        compose.onNodeWithText("Фактический поворот (yaw): Не измерен").assertIsDisplayed()
+        compose.onNodeWithText(waiting).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Команда DJI: Принята").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Фактический поворот (yaw): Не измерен").performScrollTo().assertIsDisplayed()
         button().assertIsNotEnabled()
         turnButton().assertIsNotEnabled()
     }
