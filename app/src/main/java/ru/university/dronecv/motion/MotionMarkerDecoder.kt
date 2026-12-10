@@ -1,5 +1,6 @@
 package ru.university.dronecv.motion
 
+import ru.university.dronecv.camera.FrameCrop
 import ru.university.dronecv.detection.yolo.ArgbImage
 import ru.university.dronecv.detection.yolo.Rotation
 import kotlin.math.abs
@@ -15,10 +16,11 @@ internal object MotionMarkerDecoder {
     private var queue = IntArray(0)
 
     @Synchronized
-    fun decode(image: ArgbImage, rotationDegrees: Int): MotionMarker? {
+    fun decode(image: ArgbImage, rotationDegrees: Int, crop: FrameCrop? = null): MotionMarker? {
         val rotation = Rotation.of(rotationDegrees)
-        val width = rotation.rotatedWidth(image.width, image.height)
-        val height = rotation.rotatedHeight(image.width, image.height)
+        val uprightCrop = crop?.rotated(image.width, image.height, rotationDegrees)
+        val width = uprightCrop?.width ?: rotation.rotatedWidth(image.width, image.height)
+        val height = uprightCrop?.height ?: rotation.rotatedHeight(image.width, image.height)
         val pixelCount = width.toLong() * height
         if (pixelCount > MAX_PIXELS) return null
         val size = pixelCount.toInt()
@@ -29,8 +31,9 @@ internal object MotionMarkerDecoder {
             java.util.Arrays.fill(seen, 0, size, false)
         }
         val index = rotation.indexer(image.width, image.height)
+        val origin = index[0] + (uprightCrop?.left ?: 0) * index[1] + (uprightCrop?.top ?: 0) * index[2]
         fun luminance(x: Int, y: Int): Int {
-            val p = image.pixels[index[0] + x * index[1] + y * index[2]]
+            val p = image.pixels[origin + x * index[1] + y * index[2]]
             return (77 * ((p ushr 16) and 255) + 150 * ((p ushr 8) and 255) + 29 * (p and 255)) ushr 8
         }
         // A connected white quiet zone bounds the marker.

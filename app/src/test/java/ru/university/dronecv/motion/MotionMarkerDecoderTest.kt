@@ -3,6 +3,7 @@ package ru.university.dronecv.motion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import ru.university.dronecv.camera.FrameCrop
 import ru.university.dronecv.detection.yolo.ArgbImage
 import ru.university.dronecv.detection.yolo.rotated
 
@@ -32,6 +33,28 @@ class MotionMarkerDecoderTest {
         for (rotation in listOf(0, 90, 180, 270)) {
             val raw = upright.rotated((360 - rotation) % 360)
             assertEquals(MotionMarker("89abcdef", 0xfedcba98L), MotionMarkerDecoder.decode(raw, rotation))
+        }
+    }
+
+    @Test fun cropSelectsMarkerWithoutCopyingOversizedFullFrame() {
+        val marker = marker()
+        val width = 1300; val height = 900
+        val pixels = IntArray(width * height) { 0xff000000.toInt() }
+        fun place(left: Int, top: Int) {
+            for (y in 0 until marker.height) for (x in 0 until marker.width)
+                pixels[(top + y) * width + left + x] = marker[x, y]
+        }
+        place(30, 25); place(600, 400)
+        val upright = ArgbImage(width, height, pixels)
+        val view = FrameCrop(30, 25, 190, 165)
+        for (rotation in listOf(0, 90, 180, 270)) {
+            val inverse = (360 - rotation) % 360
+            val raw = upright.rotated(inverse)
+            val rawCrop = view.rotated(width, height, inverse)
+            assertEquals(MotionMarker("89abcdef", 0xfedcba98L), MotionMarkerDecoder.decode(raw, rotation, rawCrop))
+            val outsideOnly = FrameCrop(250, 200, 410, 340).rotated(width, height, inverse)
+            assertNull(MotionMarkerDecoder.decode(raw, rotation, outsideOnly))
+            assertNull(MotionMarkerDecoder.decode(raw, rotation)) // full frame exceeds the scratch limit
         }
     }
 
