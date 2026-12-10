@@ -58,6 +58,7 @@ import ru.university.dronecv.tracking.TrackingSession
 /** Главный экран: запрос разрешения, видеопревью и обработка ошибок камеры. */
 @Composable
 fun CameraScreen(confidence: Float, initialThreads: Int, onThreadsChanged: (Int) -> Unit, onOpenJournals: () -> Unit = {}, onConfidenceChange: (Float) -> Unit) {
+    val liveConfidence = if (BuildConfig.QNN_DJI_CAMERA) 0.5f else confidence
     val context = LocalContext.current
     val diagnostics: DiagnosticViewModel = viewModel()
     val cameraProbe = rememberCameraProbeState()
@@ -69,8 +70,11 @@ fun CameraScreen(confidence: Float, initialThreads: Int, onThreadsChanged: (Int)
             motion.ui.value.mode == "yolo" || BuildConfig.QNN_CAMERA_LK) else null
     }
     val controller = remember {
-        val tracking = LiveTracking<CameraFrameSnapshot>(VisionWorker.executor, TrackingSession(::OpenCvLkTracker)) { frame, key, stamp ->
-            GrayFrame.fromArgb(key, stamp, frame.image, frame.rotationDegrees)
+        val session = if (BuildConfig.QNN_DJI_CAMERA) {
+            TrackingSession(::OpenCvLkTracker, lkContinuationTtlNs = 1_800_000_000L)
+        } else TrackingSession(::OpenCvLkTracker)
+        val tracking = LiveTracking<CameraFrameSnapshot>(VisionWorker.executor, session) { frame, key, stamp ->
+            GrayFrame.fromArgb(key, stamp, frame.image, frame.rotationDegrees, frame.fullImageCrop)
         }
         LiveController(pilot ?: AndroidLiveBackend(context, initialThreads), DetectorWorker.executor, diagnostics.frames, initialThreads,
             eventTime = android.os.SystemClock::elapsedRealtimeNanos, tracking = tracking, motion = motion,
@@ -113,7 +117,7 @@ fun CameraScreen(confidence: Float, initialThreads: Int, onThreadsChanged: (Int)
             hasPermission = granted
             if (granted) permanentlyDenied = false
         }
-        onPauseOrDispose { controller.configure(false, confidence, "activity_paused"); diagnostics.stop(true, "Activity paused or screen turned off"); motion.stop("Activity paused") }
+        onPauseOrDispose { controller.configure(false, liveConfidence, "activity_paused"); diagnostics.stop(true, "Activity paused or screen turned off"); motion.stop("Activity paused") }
     }
 
     LaunchedEffect(Unit) {
@@ -157,14 +161,14 @@ fun CameraScreen(confidence: Float, initialThreads: Int, onThreadsChanged: (Int)
                     motionModel = motionModel,
                     onOpenJournals = onOpenJournals,
                     running = running,
-                    confidence = confidence,
+                    confidence = liveConfidence,
                     onRunningChange = {
-                        if (!it) { controller.configure(false, confidence); diagnostics.stop(true, "Detection stopped") }
+                        if (!it) { controller.configure(false, liveConfidence); diagnostics.stop(true, "Detection stopped") }
                         running = it
                     },
                     onConfidenceChange = { controller.updateThreshold(it); diagnostics.stop(true, "Confidence changed"); onConfidenceChange(it) },
                     recoverableIssue = recoverableIssue?.let { recoverableIssueText(it) },
-                    onCameraError = { controller.configure(false, confidence, "camera_error"); diagnostics.stop(true, "Camera error: ${it.message}"); cameraError = it },
+                    onCameraError = { controller.configure(false, liveConfidence, "camera_error"); diagnostics.stop(true, "Camera error: ${it.message}"); cameraError = it },
                     onCameraIssue = { recoverableIssue = it },
                 )
             }

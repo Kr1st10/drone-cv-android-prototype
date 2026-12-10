@@ -7,7 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// Единственный источник истины о модели — ml/model_manifest.json (путь в assets и ожидаемый SHA-256 ONNX).
+// Базовая модель Фото/CPU — ml/model_manifest.json (путь в assets и ожидаемый SHA-256 ONNX).
 @Suppress("UNCHECKED_CAST")
 val droneModel = (JsonSlurper().parse(rootProject.file("ml/model_manifest.json")) as Map<String, Any>)["android"]
     as Map<String, String>
@@ -32,7 +32,12 @@ val (buildGitStatus, buildGitStatusKnown) = buildGitStatusInfo
 
 
 val qnnPilot = providers.gradleProperty("snapdragonQnn").orNull == "true"
-val qnnCameraVariants = listOf("qnnCamera", "qnnCameraLk")
+val djiCameraVariant = "qnnDjiCamera"
+val qnnCameraVariants = listOf("qnnCamera", "qnnCameraLk", djiCameraVariant)
+val djiModel = JsonSlurper().parse(rootProject.file("ml/dji_camera_model.json")) as Map<*, *>
+val djiModelAsset = checkNotNull(djiModel["asset_path"]).toString()
+val djiModelSha256 = checkNotNull(djiModel["onnx_sha256"]).toString()
+val djiModelFile = rootProject.file("ml/weights/${djiModelAsset.substringAfterLast('/')}")
 
 android {
     namespace = "ru.university.dronecv"
@@ -48,6 +53,9 @@ android {
         buildConfigField("boolean", "QNN_PILOT", "false")
         buildConfigField("boolean", "QNN_CAMERA", "false")
         buildConfigField("boolean", "QNN_CAMERA_LK", "false")
+        buildConfigField("boolean", "QNN_DJI_CAMERA", "false")
+        buildConfigField("String", "DRONE_DJI_MODEL_ASSET", "\"$djiModelAsset\"")
+        buildConfigField("String", "DRONE_DJI_MODEL_SHA256", "\"$djiModelSha256\"")
         buildConfigField("String", "QNN_PLUGIN_VERSION", "\"${libs.versions.qnnPlugin.get()}\"")
         buildConfigField("String", "QNN_RUNTIME_VERSION", "\"${libs.versions.qnnRuntime.get()}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -81,9 +89,16 @@ android {
             create(variant) {
                 initWith(getByName("debug"))
                 matchingFallbacks += "debug"
-                val trackingPilot = variant == "qnnCameraLk"
-                applicationIdSuffix = if (trackingPilot) ".qnn.camera.lk" else ".qnn.camera"
-                versionNameSuffix = if (trackingPilot) "-qnn-camera-lk" else "-qnn-camera"
+                val dji = variant == djiCameraVariant
+                val trackingPilot = variant != "qnnCamera"
+                val suffix = when {
+                    dji -> "qnn.camera.dji"
+                    trackingPilot -> "qnn.camera.lk"
+                    else -> "qnn.camera"
+                }
+                applicationIdSuffix = ".$suffix"
+                versionNameSuffix = "-" + suffix.replace('.', '-')
+                buildConfigField("boolean", "QNN_DJI_CAMERA", dji.toString())
                 buildConfigField("boolean", "QNN_PILOT", "true")
                 buildConfigField("boolean", "QNN_CAMERA", "true")
                 buildConfigField("boolean", "QNN_CAMERA_LK", trackingPilot.toString())
@@ -121,6 +136,12 @@ android {
         unitTests.all {
             it.systemProperty("drone.model.path", rootProject.file("ml/weights/yolo11s-drone-640.onnx").absolutePath)
             it.systemProperty("drone.model.sha256", droneModelSha256)
+            if (it.name == "testQnnDjiCameraUnitTest") {
+                it.systemProperty("drone.1152.model.path", djiModelFile.absolutePath)
+                providers.gradleProperty("djiCameraFixtures").orNull?.let { path ->
+                    it.systemProperty("drone.1152.fixture.path", path)
+                }
+            }
             it.systemProperty("drone.parity.dir", rootProject.file("ml/data/android_parity").absolutePath)
             it.maxHeapSize = "2g"
             it.testLogging { events("passed", "skipped", "failed"); showStandardStreams = true }
@@ -164,6 +185,51 @@ val verifyDroneModel by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(verifyDroneModel) }
+
+abstract class StageDjiModel : DefaultTask() {
+    @get:InputFile
+    abstract val modelFile: RegularFileProperty
+
+    @get:Input
+    abstract val assetPath: Property<String>
+
+    @get:Input
+    abstract val sha256: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        val source = modelFile.get().asFile
+        val digest = MessageDigest.getInstance("SHA-256")
+        source.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        check(actual == sha256.get()) {
+            "Unexpected SHA-256 for $source: expected ${sha256.get()}, got $actual"
+        }
+        source.copyTo(outputDirectory.file(assetPath).get().asFile, overwrite = true)
+    }
+}
+
+if (qnnPilot) {
+    val stageDjiModel = tasks.register<StageDjiModel>("stageDjiModel") {
+        modelFile.fileValue(djiModelFile)
+        assetPath.set(djiModelAsset)
+        sha256.set(djiModelSha256)
+        outputDirectory.set(layout.buildDirectory.dir("generated/dji-model-assets"))
+    }
+    androidComponents.onVariants(androidComponents.selector().withBuildType(djiCameraVariant)) { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(stageDjiModel, StageDjiModel::outputDirectory)
+    }
+}
 
 dependencies {
     implementation(libs.androidx.core.ktx)

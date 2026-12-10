@@ -6,6 +6,7 @@ import ru.university.dronecv.detection.onnx.OnnxDroneDetector
 import ru.university.dronecv.detection.onnx.YoloEngineOptions
 import ru.university.dronecv.detection.onnx.YoloResult
 import ru.university.dronecv.detection.onnx.ThreadSessionManager
+import ru.university.dronecv.detection.yolo.PixelBox
 import ru.university.dronecv.detection.yolo.PostprocessConfig
 import ru.university.dronecv.detection.yolo.toDetection
 
@@ -34,6 +35,17 @@ class AndroidLiveBackend(context: Context, initialThreads: Int = 2) : LiveBacken
     }
 }
 
-internal fun YoloResult.toLiveInference(frame: CameraFrameSnapshot, inputSize: Int): LiveInference =
-    LiveInference(detections.map { it.toDetection(imageWidth, imageHeight) }, imageWidth, imageHeight,
-        inferenceMs, frame.conversionMs, preprocessMs, postprocessMs, inputSize)
+internal fun YoloResult.toLiveInference(frame: CameraFrameSnapshot, inputSize: Int): LiveInference {
+    // Full-frame YOLO and the cropped LK/Preview use different pixel origins.
+    val view = frame.fullImageCrop?.rotated(frame.image.width, frame.image.height, frame.rotationDegrees)
+    val width = view?.width ?: imageWidth
+    val height = view?.height ?: imageHeight
+    val mapped = detections.map { detection ->
+        val box = detection.box
+        val local = if (view == null) detection else detection.copy(
+            box = PixelBox(box.left - view.left, box.top - view.top, box.right - view.left, box.bottom - view.top))
+        local.toDetection(width, height)
+    }
+    return LiveInference(mapped, width, height, inferenceMs, frame.conversionMs,
+        preprocessMs, postprocessMs, inputSize)
+}

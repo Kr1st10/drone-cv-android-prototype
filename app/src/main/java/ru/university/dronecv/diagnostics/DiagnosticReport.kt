@@ -16,7 +16,8 @@ data class DiagnosticReport(val startEpochMs: Long, val device: String, val andr
                             val sdk: Int, val appVersion: String, val modelAsset: String, val modelSha256: String, val confidence: Float,
                             val frames: DiagnosticFrameSnapshot, val resources: List<ResourceSample>,
                             val intraOpThreads: Int = 2, val buildType: String = "unknown",
-                            val warmupCompletedFrames: Long = 0) {
+                            val warmupCompletedFrames: Long = 0,
+                            val modelInputWidth: Int = 640, val modelInputHeight: Int = 640) {
     init { require(intraOpThreads in setOf(1, 2, 4) && warmupCompletedFrames >= 0) }
 }
 
@@ -46,7 +47,7 @@ fun DiagnosticReport.toJson(): String = buildString {
     append("\"build_type\":${q(buildType)},\"warmup\":{\"method\":\"manual\",\"completed_frames_before_session\":$warmupCompletedFrames},")
     val backend = f.yoloExecution.backend(intraOpThreads)?.let(::q)
     val provider = f.yoloExecution.provider?.let(::q)
-    append("\"model\":{\"name\":\"YOLO11s\",\"asset\":${q(modelAsset)},\"sha256\":${q(modelSha256)},\"input_width\":640,\"input_height\":640,\"backend\":$backend,\"intra_op_threads\":$intraOpThreads,\"inter_op_threads\":1,\"execution_mode\":\"SEQUENTIAL\",\"execution_provider\":$provider,\"confidence\":$confidence,\"nms_iou\":0.7},")
+    append("\"model\":{\"name\":\"YOLO11s\",\"asset\":${q(modelAsset)},\"sha256\":${q(modelSha256)},\"input_width\":$modelInputWidth,\"input_height\":$modelInputHeight,\"backend\":$backend,\"intra_op_threads\":$intraOpThreads,\"inter_op_threads\":1,\"execution_mode\":\"SEQUENTIAL\",\"execution_provider\":$provider,\"confidence\":$confidence,\"nms_iou\":0.7},")
     append("\"duration_ms\":${f.durationNanos / 1_000_000.0},\"interrupted\":${f.interrupted},\"reason\":${f.reason?.let(::q) ?: "null"},")
     append("\"analyzer_callbacks_accepted\":${f.analyzerCallbacks},\"completed_frames\":${f.completedFrames},\"unstored_frames\":${f.unstoredFrames},\"processed_fps_session\":${num(f.processedFps)},")
     append("\"accepted_callbacks_not_completed\":${f.analyzerCallbacks - f.completedFrames},\"camera_frames_dropped\":null,\"frame_to_display_latency_ms\":null,")

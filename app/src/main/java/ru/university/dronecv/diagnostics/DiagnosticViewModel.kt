@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ru.university.dronecv.BuildConfig
+import ru.university.dronecv.PackagedBuild
 import ru.university.dronecv.timeline.updateForSession
 import ru.university.dronecv.timeline.TimelineWriter
 import ru.university.dronecv.timeline.quote
@@ -93,7 +94,7 @@ class DiagnosticViewModel(private val app: Application) : AndroidViewModel(app) 
         timeline = writer
         archiveId = reservation.file.name
         val dryRunEnabled = BuildConfig.DEBUG && dryRun
-        writer.record("header", "{${ru.university.dronecv.PackagedBuild.identity.jsonFields()},\"start_ns\":\"$timelineStartNs\",\"started_epoch_ms\":\"$startedEpochMs\",\"clock\":\"elapsed_realtime_ns\",\"measurement_clock\":\"monotonic_nano_time\",\"device\":${quote("${Build.MANUFACTURER} ${Build.MODEL}")},\"android_release\":${quote(Build.VERSION.RELEASE)},\"model_asset\":${quote(BuildConfig.DRONE_MODEL_ASSET)},\"model_sha256\":${quote(BuildConfig.DRONE_MODEL_SHA256)},\"confidence\":$confidence,\"intra_op_threads\":$threads,\"diagnostic_report_required\":true,\"dry_run_enabled\":$dryRunEnabled,\"android_sdk\":${Build.VERSION.SDK_INT},\"warmup\":{\"method\":\"manual\",\"completed_frames_before_session\":$warmupCompletedFrames}}", timelineStartNs)
+        writer.record("header", "{${PackagedBuild.metadataFields},\"start_ns\":\"$timelineStartNs\",\"started_epoch_ms\":\"$startedEpochMs\",\"clock\":\"elapsed_realtime_ns\",\"measurement_clock\":\"monotonic_nano_time\",\"device\":${quote("${Build.MANUFACTURER} ${Build.MODEL}")},\"android_release\":${quote(Build.VERSION.RELEASE)},\"confidence\":$confidence,\"intra_op_threads\":$threads,\"diagnostic_report_required\":true,\"dry_run_enabled\":$dryRunEnabled,\"android_sdk\":${Build.VERSION.SDK_INT},\"warmup\":{\"method\":\"manual\",\"completed_frames_before_session\":$warmupCompletedFrames}}", timelineStartNs)
         frames.timeline = { type, data, _ -> writer.record(type, data, SystemClock.elapsedRealtimeNanos()) }
         frames.dryRun = DryRunJournal.open(dryRunEnabled, writer, SystemClock::elapsedRealtimeNanos)
         sampler = viewModelScope.launch(Dispatchers.Default) {
@@ -123,8 +124,9 @@ class DiagnosticViewModel(private val app: Application) : AndroidViewModel(app) 
         } ?: return@synchronized
         frames.timeline = null
         val result = DiagnosticReport(startedEpochMs, "${Build.MANUFACTURER} ${Build.MODEL}", Build.VERSION.RELEASE,
-            Build.VERSION.SDK_INT, BuildConfig.VERSION_NAME, BuildConfig.DRONE_MODEL_ASSET, BuildConfig.DRONE_MODEL_SHA256, threshold,
-            snapshot, resources.toList(), intraThreads, BuildConfig.BUILD_TYPE, warmupFrames)
+            Build.VERSION.SDK_INT, BuildConfig.VERSION_NAME, PackagedBuild.cameraModelAsset, PackagedBuild.cameraModelSha256, threshold,
+            snapshot, resources.toList(), intraThreads, BuildConfig.BUILD_TYPE, warmupFrames,
+            PackagedBuild.cameraModelWidth, PackagedBuild.cameraModelHeight)
         report = result
         frames.dryRun = null
         timeline?.let { writer ->

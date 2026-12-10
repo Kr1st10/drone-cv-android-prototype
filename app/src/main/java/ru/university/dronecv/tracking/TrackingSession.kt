@@ -114,8 +114,9 @@ class TrackingSession(
     val yoloPeriodNs: Long = 500_000_000L,
     val confirmationTtlNs: Long = 1_000_000_000L,
     val retryNs: Long = 100_000_000L,
+    val lkContinuationTtlNs: Long = confirmationTtlNs,
 ) : AutoCloseable {
-    init { require(yoloPeriodNs > 0 && confirmationTtlNs > yoloPeriodNs && retryNs > 0) }
+    init { require(yoloPeriodNs > 0 && confirmationTtlNs > yoloPeriodNs && retryNs > 0 && lkContinuationTtlNs >= confirmationTtlNs) }
     /** Set by the owner for the current input token; a request captures this sink at admission. */
     var events: ((TrackingEvent) -> Unit)? = null
     private val history = GrayHistory()
@@ -176,7 +177,7 @@ class TrackingSession(
         }
         val confirmed = lastYolo
         if (tracker != null && confirmed != null &&
-            confirmationExpired(confirmed, frame.stamp.analyzerEntryNs, confirmationTtlNs)) {
+            confirmationExpired(confirmed, frame.stamp.analyzerEntryNs, lkContinuationTtlNs)) {
             lose("classification_expired", TrackingFailure.CONFIRMATION_EXPIRED)
             confirmation = ClassConfirmation.EXPIRED
         }
@@ -304,8 +305,8 @@ class TrackingSession(
         complete(request)
     }
 
-    internal fun confirmationDeadlineNs(observation: TrackingObservation): Long? =
-        observation.lastYoloStamp?.let { confirmationDeadlineNs(it, confirmationTtlNs) }
+    internal fun lkDeadlineNs(observation: TrackingObservation): Long? =
+        observation.lastYoloStamp?.let { confirmationDeadlineNs(it, lkContinuationTtlNs) }
 
     /** Also call after ORT/replay failure, executor rejection or cancellation. */
     fun finish(request: YoloRequest) { reject(request, TrackingFailure.CANCELLED) }

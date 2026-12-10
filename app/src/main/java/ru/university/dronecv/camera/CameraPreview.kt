@@ -17,6 +17,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Size
+import android.util.Range
+import ru.university.dronecv.BuildConfig
 import android.view.Surface
 import android.view.View
 import androidx.camera.core.Camera
@@ -71,7 +73,9 @@ internal fun CameraPreview(
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val capture = remember(controller) {
-        val snapshotter = AndroidFrameSnapshotter()
+        val snapshotter = if (BuildConfig.QNN_DJI_CAMERA) {
+            AndroidFrameSnapshotter(CameraFramePool(32L * 1024 * 1024), retainFullImage = true)
+        } else AndroidFrameSnapshotter()
         LiveFrameCapture<ImageProxy, CameraFrameSnapshot>(controller, snapshotter::copy)
     }
     val currentOnError by rememberUpdatedState(onError)
@@ -160,6 +164,7 @@ internal fun CameraPreview(
             probe.loading = true
             probe.actualZoom = null
             probe.captureZoom = null
+            probe.captureFpsRange = null
             probe.activePhysicalId = null
             probe.logicalId = null
             probe.requestedAf = null; probe.requestedAe = null; probe.requestedStabilization = null
@@ -177,6 +182,7 @@ internal fun CameraPreview(
                         result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null
                     val zoom = if (Build.VERSION.SDK_INT >= 30)
                         result.get(CaptureResult.CONTROL_ZOOM_RATIO) else null
+                    val fps = if (BuildConfig.QNN_DJI_CAMERA) result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE) else null
                     val requestedAf = request.get(CaptureRequest.CONTROL_AF_MODE)
                     val requestedAe = request.get(CaptureRequest.CONTROL_AE_MODE)
                     val requestedStabilization = request.get(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE)
@@ -195,17 +201,22 @@ internal fun CameraPreview(
                             // A missing result clears previous evidence instead of retaining an old sensor ID.
                             probe.activePhysicalId = id
                             probe.captureZoom = zoom
+                            if (BuildConfig.QNN_DJI_CAMERA) probe.captureFpsRange = fps?.let { listOf(it.lower, it.upper) }
                         }
                     }
                 }
             }
             val previewBuilder = Preview.Builder().setTargetRotation(rotation)
-            Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(captureCallback)
-            val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+            val previewInterop = Camera2Interop.Extender(previewBuilder)
+            previewInterop.setSessionCaptureCallback(captureCallback)
+            val djiResolution = Size(1920, 1440)
+            val djiFps = Range(30, 30)
+            var preview: Preview? = null
             val analysis = ImageAnalysis.Builder()
                 .setTargetRotation(rotation)
                 .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(
-                    ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+                    if (BuildConfig.QNN_DJI_CAMERA) ResolutionStrategy(djiResolution, ResolutionStrategy.FALLBACK_RULE_NONE)
+                    else ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
                 ).build())
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -224,7 +235,7 @@ internal fun CameraPreview(
                 recovering = true
                 controller.configure(false, currentConfidence)
                 probe.loading = false
-                if (selectedPhysical != null || selectedZoom != 1f) {
+                if (!BuildConfig.QNN_DJI_CAMERA && (selectedPhysical != null || selectedZoom != 1f)) {
                     probe.warning = "Выбранная камера или зум недоступны: ${e.message}. Возврат к 1×."
                     probe.physicalId = null; probe.requestedZoom = 1f; probe.selectionEpoch++
                 } else {
@@ -249,13 +260,29 @@ internal fun CameraPreview(
                         val available = future.get()
                         if (!available.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) throw CameraUnavailableException()
                         provider = available
-                        val group = UseCaseGroup.Builder().setViewPort(viewport)
-                            .addUseCase(preview).addUseCase(analysis).build()
                         val selector = if (selectedPhysical == null) CameraSelector.DEFAULT_BACK_CAMERA
                             else CameraSelector.Builder().requireLensFacing(CameraSelector.LENS_FACING_BACK)
                                 .setPhysicalCameraId(selectedPhysical).build()
-                        camera = available.bindToLifecycle(owner, selector, group)
-                        val current = checkNotNull(camera)
+                        if (BuildConfig.QNN_DJI_CAMERA) {
+                            val info = selector.filter(available.availableCameraInfos).first()
+                            val characteristics = context.getSystemService(CameraManager::class.java)
+                                .getCameraCharacteristics(Camera2CameraInfo.from(info).cameraId)
+                            val ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                            check(djiFps in ranges.orEmpty()) { "Камера не поддерживает фиксированный запрос AE [30, 30]" }
+                            previewInterop.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, djiFps)
+                        }
+                        val previewUseCase = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                        preview = previewUseCase
+                        val group = UseCaseGroup.Builder().setViewPort(viewport)
+                            .addUseCase(previewUseCase).addUseCase(analysis).build()
+                        val current = available.bindToLifecycle(owner, selector, group)
+                        camera = current
+                        if (BuildConfig.QNN_DJI_CAMERA) {
+                            val info = checkNotNull(analysis.resolutionInfo) { "Размер анализа недоступен" }
+                            check(info.resolution == djiResolution && info.rotationDegrees in setOf(90, 270)) {
+                                "Для режима DJI нужен портретный кадр 1920×1440; получено ${info.resolution}, поворот ${info.rotationDegrees}°"
+                            }
+                        }
                         current.cameraInfo.cameraState.observe(owner, cameraObserver)
                         current.cameraInfo.zoomState.observe(owner, zoomObserver)
                         val logicalId = Camera2CameraInfo.from(current.cameraInfo).cameraId
@@ -299,12 +326,13 @@ internal fun CameraPreview(
                 analysis.clearAnalyzer()
                 camera?.cameraInfo?.cameraState?.removeObserver(cameraObserver)
                 camera?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
-                provider?.unbind(preview, analysis) // do not unbind unrelated use cases.
+                preview?.let { provider?.unbind(it, analysis) } // do not unbind unrelated use cases.
             }
         }
     }
 
-    val active = enabled && resumed && streaming && bound && !cameraBlocked
+    val active = enabled && resumed && streaming && bound && !cameraBlocked &&
+        (!BuildConfig.QNN_DJI_CAMERA || probe.actualZoom?.let { kotlin.math.abs(it - 5f) < 0.01f } == true)
     DisposableEffect(boundAnalysis, active, activationEpoch, boundTimebase) {
         val analysis = boundAnalysis
         if (active && analysis != null) {

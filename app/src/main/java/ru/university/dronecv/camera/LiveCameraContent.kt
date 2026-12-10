@@ -131,8 +131,10 @@ private fun LiveControls(
             Text(if (running) "Остановить" else "Начать детекцию")
         }
         Text("Confidence: ${(confidence * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
-        Slider(value = confidence, onValueChange = onConfidenceChange, valueRange = 0.1f..0.95f,
-            modifier = Modifier.semantics { contentDescription = "Порог уверенности детектора" })
+        if (!BuildConfig.QNN_DJI_CAMERA) {
+            Slider(value = confidence, onValueChange = onConfidenceChange, valueRange = 0.1f..0.95f,
+                modifier = Modifier.semantics { contentDescription = "Порог уверенности детектора" })
+        }
         Text(issue ?: when {
             !running -> "Детекция остановлена"
             state.phase == LivePhase.ERROR -> "Ошибка обработки: ${state.error}. Остановите и запустите снова."
@@ -193,35 +195,41 @@ private fun LiveControls(
         }
         threadState.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         Text("Стенд движения", style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("yolo" to "A: YOLO", "yolo_lk" to "B: YOLO + LK").forEach { (mode, label) ->
-                Button(onClick = {
-                    if (controller.setTrackingEnabled(mode == "yolo_lk")) {
-                        pilot?.select(if (mode == "yolo" || BuildConfig.QNN_CAMERA_LK) BenchmarkProvider.CPU else null)
-                        motion.mode(mode)
-                    }
-                },
-                    enabled = !running && !motionUi.recording && mode != motionUi.mode,
-                    modifier = Modifier.weight(1f)) { Text(label) }
-            }
-        }
-        Text("Режим: ${if (motionUi.mode == "yolo") "A: YOLO" else "B: YOLO + LK"}", style = MaterialTheme.typography.bodySmall)
-        if (pilot != null && (motionUi.mode == "yolo" || BuildConfig.QNN_CAMERA_LK)) {
-            val provider by pilot.selection.collectAsStateWithLifecycle()
+        if (BuildConfig.QNN_DJI_CAMERA) {
+            Text("1152×1536 · QNN HTP + LK · Авто 5× · запрос 30 FPS" +
+                if (state.htpProfileNodeEvents != null) " · HTP подтверждён" else "",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("live-backend-status"))
+        } else {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                BenchmarkProvider.entries.forEach { option ->
-                    Button(onClick = { pilot.select(option) },
-                        enabled = !running && !motionUi.recording && !diagnosticUi.recording &&
-                            !threadState.switching && option != provider,
-                        modifier = Modifier.weight(1f).testTag("live-backend-${option.name.lowercase()}")) {
-                        Text(option.title)
-                    }
+                listOf("yolo" to "A: YOLO", "yolo_lk" to "B: YOLO + LK").forEach { (mode, label) ->
+                    Button(onClick = {
+                        if (controller.setTrackingEnabled(mode == "yolo_lk")) {
+                            pilot?.select(if (mode == "yolo" || BuildConfig.QNN_CAMERA_LK) BenchmarkProvider.CPU else null)
+                            motion.mode(mode)
+                        }
+                    },
+                        enabled = !running && !motionUi.recording && mode != motionUi.mode,
+                        modifier = Modifier.weight(1f)) { Text(label) }
                 }
             }
-            val htpConfirmed = state.htpProfileNodeEvents != null
-            val mode = if (motionUi.mode == "yolo") "A" else "B"
-            Text("Бэкенд $mode: ${provider?.title ?: "CPU"}" + if (htpConfirmed) " · HTP подтверждён" else "",
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("live-backend-status"))
+            Text("Режим: ${if (motionUi.mode == "yolo") "A: YOLO" else "B: YOLO + LK"}", style = MaterialTheme.typography.bodySmall)
+            if (pilot != null && (motionUi.mode == "yolo" || BuildConfig.QNN_CAMERA_LK)) {
+                val provider by pilot.selection.collectAsStateWithLifecycle()
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    BenchmarkProvider.entries.forEach { option ->
+                        Button(onClick = { pilot.select(option) },
+                            enabled = !running && !motionUi.recording && !diagnosticUi.recording &&
+                                !threadState.switching && option != provider,
+                            modifier = Modifier.weight(1f).testTag("live-backend-${option.name.lowercase()}")) {
+                            Text(option.title)
+                        }
+                    }
+                }
+                val htpConfirmed = state.htpProfileNodeEvents != null
+                val mode = if (motionUi.mode == "yolo") "A" else "B"
+                Text("Бэкенд $mode: ${provider?.title ?: "CPU"}" + if (htpConfirmed) " · HTP подтверждён" else "",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("live-backend-status"))
+            }
         }
         if (motionUi.recording) Button(onClick = { motion.stop() }, modifier = Modifier.fillMaxWidth()) { Text("Завершить запись стенда") }
         else {
@@ -242,26 +250,28 @@ private fun LiveControls(
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("camera-capture-zoom"))
         Text(sensorEvidence(probe.activePhysicalId, probe.physicalIds.toSet()), style = MaterialTheme.typography.bodySmall)
         Text("Физический ID не доказывает тип объектива; 5× может быть цифровым.", style = MaterialTheme.typography.bodySmall)
-        fun change(zoom: Float, physical: String?) {
-            controller.configure(false, confidence, "camera_configuration_changed")
-            diagnostics.stop(true, "Camera zoom or physical camera changed")
-            probe.activePhysicalId = null; probe.actualZoom = null; probe.captureZoom = null; probe.warning = null; probe.loading = true
-            probe.physicalId = physical; probe.requestedZoom = zoom; probe.selectionEpoch++
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Button(enabled = !probe.loading, onClick = { change(1f, null) }, modifier = Modifier.weight(1f).testTag("zoom-one")) { Text("1×") }
-            Button(enabled = !probe.loading, onClick = {
-                when (val decision = zoomRequest(5f, probe.zoomRange)) {
-                    is ZoomDecision.Request -> change(decision.ratio, null)
-                    is ZoomDecision.Unavailable -> probe.warning = decision.reason
+        if (!BuildConfig.QNN_DJI_CAMERA) {
+            fun change(zoom: Float, physical: String?) {
+                controller.configure(false, confidence, "camera_configuration_changed")
+                diagnostics.stop(true, "Camera zoom or physical camera changed")
+                probe.activePhysicalId = null; probe.actualZoom = null; probe.captureZoom = null; probe.warning = null; probe.loading = true
+                probe.physicalId = physical; probe.requestedZoom = zoom; probe.selectionEpoch++
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(enabled = !probe.loading, onClick = { change(1f, null) }, modifier = Modifier.weight(1f).testTag("zoom-one")) { Text("1×") }
+                Button(enabled = !probe.loading, onClick = {
+                    when (val decision = zoomRequest(5f, probe.zoomRange)) {
+                        is ZoomDecision.Request -> change(decision.ratio, null)
+                        is ZoomDecision.Unavailable -> probe.warning = decision.reason
+                    }
+                }, modifier = Modifier.weight(1f).testTag("zoom-five")) { Text("5× (запрос)") }
+            }
+            if (probe.physicalIds.isEmpty()) Text("Прямой выбор физической камеры не доступен или не раскрыт API.", style = MaterialTheme.typography.bodySmall)
+            else {
+                Text("Запросить физическую камеру (поддержка комбинации потоков не гарантирована):", style = MaterialTheme.typography.bodySmall)
+                probe.physicalIds.forEach { id ->
+                    Button(enabled = !probe.loading, onClick = { change(1f, id) }, modifier = Modifier.fillMaxWidth()) { Text("Физический ID $id") }
                 }
-            }, modifier = Modifier.weight(1f).testTag("zoom-five")) { Text("5× (запрос)") }
-        }
-        if (probe.physicalIds.isEmpty()) Text("Прямой выбор физической камеры не доступен или не раскрыт API.", style = MaterialTheme.typography.bodySmall)
-        else {
-            Text("Запросить физическую камеру (поддержка комбинации потоков не гарантирована):", style = MaterialTheme.typography.bodySmall)
-            probe.physicalIds.forEach { id ->
-                Button(enabled = !probe.loading, onClick = { change(1f, id) }, modifier = Modifier.fillMaxWidth()) { Text("Физический ID $id") }
             }
         }
         if (probe.loading) Text("Переключение камеры…", style = MaterialTheme.typography.bodySmall)
@@ -296,7 +306,10 @@ private fun format(value: Double) = String.format(Locale.US, "%.1f", value)
 
 internal fun cameraContext(probe: CameraProbeState): String {
     fun q(value: String?): String = value?.let { ru.university.dronecv.timeline.quote(it) } ?: "null"
-    return "{\"logical_id\":${q(probe.logicalId)},\"requested_physical_id\":${q(probe.physicalId)}," +
+    val fps = if (BuildConfig.QNN_DJI_CAMERA) {
+        "\"requested_ae_fps_range\":[30,30],\"latest_ae_fps_range\":${probe.captureFpsRange ?: "null"},"
+    } else ""
+    return "{$fps\"logical_id\":${q(probe.logicalId)},\"requested_physical_id\":${q(probe.physicalId)}," +
         "\"latest_active_physical_id\":${q(probe.activePhysicalId)},\"requested_zoom\":${probe.requestedZoom}," +
         "\"confirmed_zoom\":${probe.actualZoom},\"latest_capture_zoom\":${probe.captureZoom}," +
         "\"scope\":\"latest_context_not_frame_bound\",\"requested_af\":${probe.requestedAf},\"actual_af\":${probe.actualAf},\"available_af\":${probe.availableAf},\"requested_ae\":${probe.requestedAe},\"actual_ae\":${probe.actualAe},\"available_ae\":${probe.availableAe},\"requested_stabilization\":${probe.requestedStabilization},\"actual_stabilization\":${probe.actualStabilization},\"available_stabilization\":${probe.availableStabilization}, " +

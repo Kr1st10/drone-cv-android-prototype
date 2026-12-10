@@ -35,7 +35,7 @@ class CameraFramePool(private val maxBytes: Long = 16L * 1024 * 1024) {
     val allocatedBytes: Long @Synchronized get() = slots.sumOf { it.pixels.size.toLong() * 4 }
 }
 
-/** Owns raw crop pixels until inference finishes; YOLO applies [rotationDegrees] exactly once. */
+/** Owns the raw camera pixels until inference finishes; rotation is applied by each consumer. */
 class CameraFrameSnapshot(
     val image: ArgbImage,
     val rotationDegrees: Int,
@@ -43,11 +43,16 @@ class CameraFrameSnapshot(
     private val lease: CameraFramePool.Lease,
     val sourceWidth: Int? = null, val sourceHeight: Int? = null,
     val cropLeft: Int? = null, val cropTop: Int? = null, val cropRight: Int? = null, val cropBottom: Int? = null,
+    private val retainsFullImage: Boolean = false,
 ) : AutoCloseable {
     init {
         require(rotationDegrees in setOf(0, 90, 180, 270))
         require(conversionMs.isFinite() && conversionMs >= 0)
         require(image.pixels === lease.pixels)
     }
+    internal val fullImageCrop: FrameCrop? = if (retainsFullImage) FrameCrop(
+        checkNotNull(cropLeft), checkNotNull(cropTop), checkNotNull(cropRight), checkNotNull(cropBottom),
+    ) else null
+
     override fun close() = lease.close()
 }

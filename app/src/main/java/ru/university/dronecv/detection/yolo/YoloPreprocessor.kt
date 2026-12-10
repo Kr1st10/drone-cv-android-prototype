@@ -119,3 +119,28 @@ class YoloPreprocessor(val inputSize: Int, private val padValue: Int = PAD_VALUE
         }
     }
 }
+
+/** Exact rotate + RGB conversion for the portrait model whose input matches the upright image. */
+internal fun preprocessNativePixels(
+    image: ArgbImage, rotationDegrees: Int, width: Int, height: Int, out: FloatArray,
+): Letterbox {
+    val rotation = Rotation.of(rotationDegrees)
+    require(rotation.rotatedWidth(image.width, image.height) == width &&
+        rotation.rotatedHeight(image.width, image.height) == height) {
+        "Ожидался полный кадр ${width}×${height} после поворота"
+    }
+    val plane = width * height
+    require(out.size == 3 * plane)
+    val (offset, stepX, stepY) = rotation.indexer(image.width, image.height)
+    for (y in 0 until height) {
+        val row = offset + y * stepY
+        for (x in 0 until width) {
+            val c = image.pixels[row + x * stepX]
+            val index = y * width + x
+            out[index] = ((c ushr 16) and 255) / 255f
+            out[plane + index] = ((c ushr 8) and 255) / 255f
+            out[2 * plane + index] = (c and 255) / 255f
+        }
+    }
+    return Letterbox(width, height, height, 1f, width, height, 0, 0)
+}
