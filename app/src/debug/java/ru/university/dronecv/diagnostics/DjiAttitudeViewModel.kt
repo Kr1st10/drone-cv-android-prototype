@@ -132,6 +132,8 @@ internal class DjiAttitudeViewModel(
     private val followPoseSource: BoundedFollowPoseSource = BoundedFollowPoseSource(),
     private val followProfileProvider: FollowProfileProvider = ImportedFollowProfileProvider(boundedSource = followPoseSource),
     testSequences: DjiSequenceAllocator? = null,
+    checkpointDirectory: java.io.File = application.filesDir,
+    checkpointWorker: java.util.concurrent.Executor = PracticalCheckpointWorker.executor,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, AndroidWeActUsb(application)::open,
         prepareWeAct = AndroidWeActUsb(application)::prepare)
@@ -174,11 +176,11 @@ internal class DjiAttitudeViewModel(
     }
     @Volatile private var practicalRevision = 0L
     private val checkpoint = CheckpointCoordinator(
-        AndroidPracticalCheckpoint(java.io.File(application.filesDir, "practical-follow-profile.json")),
-        PracticalCheckpointWorker.executor, java.util.concurrent.Executor { task -> viewModelScope.launch(Dispatchers.Main.immediate) { task.run() } })
+        AndroidPracticalCheckpoint(java.io.File(checkpointDirectory, "practical-follow-profile.json")),
+        checkpointWorker, java.util.concurrent.Executor { task -> viewModelScope.launch(Dispatchers.Main.immediate) { task.run() } })
     private val planarCheckpoint = CheckpointCoordinator(
-        AndroidPlanarCheckpoint(java.io.File(application.filesDir, "practical-follow-profile-2d.json")),
-        PracticalCheckpointWorker.executor, java.util.concurrent.Executor { task -> viewModelScope.launch(Dispatchers.Main.immediate) { task.run() } })
+        AndroidPlanarCheckpoint(java.io.File(checkpointDirectory, "practical-follow-profile-2d.json")),
+        checkpointWorker, java.util.concurrent.Executor { task -> viewModelScope.launch(Dispatchers.Main.immediate) { task.run() } })
     init {
         viewModelScope.launch(Dispatchers.Main.immediate) {
             practical.collect { launchSettingsStore.select(selectedPracticalId()) }
@@ -221,14 +223,6 @@ internal class DjiAttitudeViewModel(
     @MainThread
     private fun startBenchRecorder(controller: LiveController<*>?, strict: Boolean, preservePractical: Boolean = false): Boolean {
         if (benchRecorder != null || benchPulse != null || followSession != null || activeAttempt != null || centeringJob != null) return false
-        practicalRevision++
-        if (!preservePractical) {
-            mutablePractical.value = PracticalUi()
-            clearSavedPractical()
-            clearPracticalFollowDisplay()
-        } else {
-            mutablePractical.update { it.invalidateAssessment() }
-        }
         if (controller == null) { mutableBenchRecording.value = BenchRecordingUi(status = "Камера недоступна"); return false }
         val epoch = ++benchRecordingEpoch
         val recorder = BenchMeasurementRecorder(getApplication(), controller, strictSource = strict) {
@@ -244,6 +238,14 @@ internal class DjiAttitudeViewModel(
             return false
         }
         benchRecorder = recorder
+        practicalRevision++
+        if (!preservePractical) {
+            mutablePractical.value = PracticalUi()
+            clearSavedPractical()
+            clearPracticalFollowDisplay()
+        } else {
+            mutablePractical.update { it.invalidateAssessment() }
+        }
         mutableBenchRecording.value = BenchRecordingUi(running = true, status = "Идёт запись IMU и B; заранее выберите неподвижную цель и сохраняйте покой до и после импульсов")
         return true
     }

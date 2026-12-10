@@ -226,7 +226,7 @@ internal fun CameraPreview(
             val previewInterop = Camera2Interop.Extender(previewBuilder)
             previewInterop.setSessionCaptureCallback(captureCallback)
 
-            if (BuildConfig.DEBUG) {
+            if (BuildConfig.DEBUG && !BuildConfig.QNN_DJI_CAMERA) {
                 previewInterop.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
                 previewInterop.setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
             }

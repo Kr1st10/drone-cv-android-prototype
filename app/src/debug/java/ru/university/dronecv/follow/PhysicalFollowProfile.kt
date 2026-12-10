@@ -237,4 +237,3 @@ private fun checkCalibrationApplicability(calibration: CalibrationPackage, snaps
         else if (!v.yaw.contains(snapshot.yaw) || !v.pitch.contains(snapshot.pitch) || !v.roll.contains(snapshot.roll)) issues += issue(ProfileIssueCode.POSE_OUTSIDE_RANGE, "pose", "Pose outside the calibrated range")
         return issues
     }
-
