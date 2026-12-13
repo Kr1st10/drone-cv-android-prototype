@@ -7,10 +7,12 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.*
 import org.junit.Test
+import ru.university.dronecv.diagnostics.effectivePracticalFollowControl
 
 class FollowTransportFailureTest {
     private val context = FollowContext(1, 2, 3, "test")
-    private val profile = FollowProfile("test", "test", "synthetic", 1.0, 1.0, 30.0, 1000.0, .01, .02)
+    private val profile = effectivePracticalFollowControl(
+        FollowProfile("test", "test", "synthetic", 1.0, 1.0, 30.0, 1000.0, .01, .02), true)
 
     private fun start(session: FollowSession, now: Long = System.nanoTime()) {
         val started = session.start(profile, context)
