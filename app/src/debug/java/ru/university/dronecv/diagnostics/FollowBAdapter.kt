@@ -14,6 +14,7 @@ internal class FollowBAdapter(
     private val invalidate: (Long) -> Unit,
     private val geometry: (Long) -> String? = { null },
     private val captureAfterNs: () -> Long = { 0L },
+    private val visualLoss: (Long) -> Unit = invalidate,
 ) {
     private var context: FollowContext? = null
     private var epoch = 0L
@@ -41,7 +42,14 @@ internal class FollowBAdapter(
         if (candidate == null || (context != null && candidate != context)) {
             if (usable || context != null) {
                 revision++
-                invalidate(revision)
+                val previous = context
+                val sameSourceAndGeometry = signal == null || (previous != null && item != null &&
+                    item.key.source == previous.source && item.key.generation == previous.generation &&
+                    capture != null && item.stamp.timingIssue(now) == null &&
+                    (item.lastYoloStamp?.let { yolo ->
+                        yolo.timingIssue(now) == null && yolo.captureNs?.let { it <= capture } == true
+                    } ?: true) && geometry(capture) == previous.geometry)
+                if (candidate == null && sameSourceAndGeometry) visualLoss(revision) else invalidate(revision)
                 revokedAt = now
                 usable = false
                 context = null
@@ -67,12 +75,12 @@ internal class FollowBAdapter(
             (frame.first.center!!.y - actual.height / 2.0) / actual.height), revision)
     }
 
-    fun lost() {
+    fun lost(hard: Boolean = false) {
         revision++
         revokedAt = nowNs()
         usable = false
         context = null
-        invalidate(revision)
+        if (hard) invalidate(revision) else visualLoss(revision)
     }
 
     fun expire() {

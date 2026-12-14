@@ -56,6 +56,20 @@ class PracticalFollowSessionTest {
         }
         fun close() { session.close(); runCatching { session.closeCompletion.get(2, TimeUnit.SECONDS) } }
     }
+    @Test fun visualLossDoesNotOverrideImuFaultAfterFirstFragment() {
+        val f = Fixture()
+        try {
+            val before = f.serial.fragments
+            f.serial.onTrace = { phase, fragment -> if (phase == "write" && fragment == 1) {
+                f.serial.onTrace = null
+                f.session.invalidate(1, visualLoss = true)
+                f.reason = "sample_stale"
+            } }
+            f.session.runTestCycle()
+            assertEquals(FollowState.FAULT, f.session.current().state)
+            assertEquals(before + 1, f.serial.fragments)
+        } finally { f.close() }
+    }
     @Test fun healthySampleUpdatesDuringFragmentsDoNotRevoke() {
         val f = Fixture()
         try {

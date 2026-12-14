@@ -33,6 +33,195 @@ class FollowTransportFailureTest {
         } }
     }
 
+    @Test fun visualLossAfterFirstFragmentAckCompletesPacketAndNeutralizesImmediately() {
+        val clock = AtomicLong(10_000_000_000L)
+        val serial = SimulatedFollowSerial()
+        val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
+        try {
+            start(session, clock.get())
+            session.runTestCycle()
+            clock.addAndGet(100_000_000L)
+            val epoch = session.current().epoch
+            session.observe(FollowObservation(context, epoch, 2, clock.get(), clock.get(), true, true, true, .5), 0)
+            serial.onTrace = { phase, fragment ->
+                if (phase == "write" && fragment == 1) {
+                    serial.onTrace = null
+                    session.invalidate(1, visualLoss = true)
+                }
+            }
+            session.runTestCycle()
+            assertNotEquals(FollowState.FAULT, session.current().state)
+            assertEquals(3, session.acceptedExchanges())
+            assertEquals(0, serial.lastSpeedPacket?.get(14)?.toInt())
+            assertEquals(0, serial.lastSpeedPacket?.get(15)?.toInt())
+        } finally {
+            session.close()
+            runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) }
+        }
+    }
+
+    @Test fun hardRevocationCannotBeOverriddenByLaterVisualLoss() {
+        for (stop in listOf(false, true)) {
+            val clock = AtomicLong(10_000_000_000L)
+            val serial = SimulatedFollowSerial()
+            val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
+            try {
+                start(session, clock.get())
+                session.runTestCycle()
+                clock.addAndGet(100_000_000L)
+                session.observe(FollowObservation(context, session.current().epoch, 2, clock.get(), clock.get(), true, true, true, .5), 0)
+                val before = serial.fragments
+                serial.onTrace = { phase, fragment ->
+                    if (phase == "write" && fragment == 1) {
+                        serial.onTrace = null
+                        if (stop) session.stop() else session.invalidate(1)
+                        session.invalidate(2, visualLoss = true)
+                    }
+                }
+                session.runTestCycle()
+                assertEquals(FollowState.FAULT, session.current().state)
+                assertEquals(before + 1, serial.fragments)
+                session.runTestCycle()
+                assertEquals(before + 1, serial.fragments)
+            } finally { session.close(); runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) } }
+        }
+    }
+
+    @Test fun visualLossAtFragmentBoundariesCompletesOnePacketAndOneZero() {
+        for (plane in listOf(false, true)) for (boundary in 1..3) for (duringOut in listOf(false, true)) {
+            val clock = AtomicLong(10_000_000_000L)
+            val serial = SimulatedFollowSerial()
+            val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
+            val selected = if (plane) profile.copy(plane = FollowPlaneControl(profile.gain, 0.0, 0.0, 1.0)) else profile
+            try {
+                val epoch = session.start(selected, context).epoch
+                session.observe(FollowObservation(context, epoch, 1, clock.get(), clock.get(), true, true, true, .5, verticalError = .5), 0)
+                session.runTestCycle()
+                clock.addAndGet(100_000_000L)
+                session.observe(FollowObservation(context, epoch, 2, clock.get(), clock.get(), true, true, true, .5, verticalError = .5), 0)
+                val beforePackets = serial.packets
+                val beforeFragments = serial.fragments
+                var fired = false
+                if (duringOut) serial.onFragment = { count ->
+                    if (!fired && count == beforeFragments + boundary) { fired = true; session.invalidate(1, visualLoss = true) }
+                } else serial.onTrace = { phase, fragment ->
+                    if (!fired && phase == "write" && fragment == boundary) { fired = true; session.invalidate(1, visualLoss = true) }
+                }
+                session.runTestCycle()
+                assertTrue("plane=$plane boundary=$boundary duringOut=$duringOut", fired)
+                assertNotEquals(FollowState.FAULT, session.current().state)
+                assertEquals("plane=$plane boundary=$boundary duringOut=$duringOut", beforePackets + 2, serial.packets)
+                assertEquals(0, serial.lastSpeedPacket?.get(14)?.toInt())
+                assertEquals(0, serial.lastSpeedPacket?.get(15)?.toInt())
+                assertEquals(0, serial.lastSpeedPacket?.get(18)?.toInt())
+                assertEquals(0, serial.lastSpeedPacket?.get(19)?.toInt())
+            } finally { session.close(); runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) } }
+        }
+    }
+
+    @Test fun missingAckAfterVisualLossStillLatchesUncertainChannel() {
+        val clock = AtomicLong(10_000_000_000L)
+        val serial = SimulatedFollowSerial()
+        val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
+        try {
+            start(session, clock.get())
+            session.runTestCycle()
+            clock.addAndGet(100_000_000L)
+            session.observe(FollowObservation(context, session.current().epoch, 2, clock.get(), clock.get(), true, true, true, .5), 0)
+            val before = serial.fragments
+            serial.onFragment = { count -> if (count == before + 1) { session.invalidate(1, visualLoss = true); serial.dropFragmentAck = true } }
+            session.runTestCycle()
+            assertEquals(FollowState.FAULT, session.current().state)
+            assertEquals(before + 1, serial.fragments)
+            session.runTestCycle()
+            assertEquals(before + 1, serial.fragments)
+        } finally { session.close(); runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) } }
+    }
+
+    @Test fun visualLossBeforeFirstOutDoesNotSendTheRevokedPacket() {
+        val clock = AtomicLong(10_000_000_000L)
+        val serial = SimulatedFollowSerial()
+        val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
+        try {
+            start(session, clock.get())
+            val before = serial.fragments
+            serial.onTrace = { phase, fragment -> if (phase == "write" && fragment == 0) {
+                serial.onTrace = null; session.invalidate(1, visualLoss = true)
+            } }
+            session.runTestCycle()
+            assertEquals(before, serial.fragments)
+            assertNotEquals(FollowState.FAULT, session.current().state)
+        } finally { session.close(); runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) } }
+    }
+
+    @Test fun visualLossBlocksReacquisitionUntilZeroAckAndSetsCaptureBarrier() {
+        val clock = AtomicLong(10_000_000_000L)
+        val serial = SimulatedFollowSerial()
+        val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
+        try {
+            start(session, clock.get()); session.runTestCycle()
+            clock.addAndGet(100_000_000L)
+            session.observe(FollowObservation(context, session.current().epoch, 2, clock.get(), clock.get(), true, true, true, .5), 0)
+            var sawLoss = false
+            var sawZero = false
+            serial.onTrace = { phase, fragment ->
+                if (phase == "write" && fragment == 1 && !sawLoss) {
+                    sawLoss = true; session.invalidate(1, visualLoss = true)
+                    assertEquals(Long.MAX_VALUE, session.followCaptureBarrierNs())
+                } else if (phase == "write" && fragment == 0 && sawLoss && !sawZero) {
+                    sawZero = true
+                    assertEquals(Long.MAX_VALUE, session.followCaptureBarrierNs())
+                    assertEquals(FollowState.STOPPED, session.start(profile, context).state)
+                }
+            }
+            session.runTestCycle()
+            assertTrue(sawLoss); assertTrue(sawZero)
+            assertEquals(clock.get(), session.followCaptureBarrierNs())
+        } finally { session.close(); runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) } }
+    }
+
+    @Test fun rejectedZeroAfterVisualLossKeepsFaultAndDoesNotRetry() {
+        val clock = AtomicLong(10_000_000_000L)
+        val serial = SimulatedFollowSerial()
+        val session = FollowSession.simulated(clock::get, serial, initialSequence = 100, manualCycles = true)
+        try {
+            start(session, clock.get()); session.runTestCycle()
+            clock.addAndGet(100_000_000L)
+            session.observe(FollowObservation(context, session.current().epoch, 2, clock.get(), clock.get(), true, true, true, .5), 0)
+            serial.rejectSpeedSequence = 102
+            serial.onTrace = { phase, fragment -> if (phase == "write" && fragment == 1) {
+                serial.onTrace = null; session.invalidate(1, visualLoss = true)
+            } }
+            session.runTestCycle()
+            assertEquals(FollowState.FAULT, session.current().state)
+            val packets = serial.packets
+            session.runTestCycle()
+            assertEquals(packets, serial.packets)
+            session.close()
+            try { session.closeCompletion.get(3, TimeUnit.SECONDS); fail("Expected zero rejection") }
+            catch (_: java.util.concurrent.ExecutionException) { }
+        } finally { session.close(); runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) } }
+    }
+
+    @Test fun visualLossWhileAwaitingDjiReplyStillPrioritizesZero() {
+        val clock = AtomicLong(10_000_000_000L)
+        val serial = SimulatedFollowSerial()
+        val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
+        try {
+            start(session, clock.get()); session.runTestCycle()
+            clock.addAndGet(100_000_000L)
+            session.observe(FollowObservation(context, session.current().epoch, 2, clock.get(), clock.get(), true, true, true, .5), 0)
+            val before = serial.packets
+            serial.onTrace = { phase, _ -> if (phase == "receive") {
+                serial.onTrace = null; session.invalidate(1, visualLoss = true)
+            } }
+            session.runTestCycle()
+            assertNotEquals(FollowState.FAULT, session.current().state)
+            assertEquals(before + 2, serial.packets)
+            assertEquals(clock.get(), session.followCaptureBarrierNs())
+        } finally { session.close(); runCatching { session.closeCompletion.get(3, TimeUnit.SECONDS) } }
+    }
+
     @Test fun stopBeforeFirstOutLeavesChannelUsable() {
         val clock = AtomicLong(10_000_000_000L)
         val serial = SimulatedFollowSerial()

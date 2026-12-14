@@ -112,7 +112,7 @@ internal class BenchSpeedPulse(
             phase = "speed"
             channelKnown = false
             val speed = try {
-                DjiRsSpeedExchange(transport, nowNs).takeover(sequence, request.yawTenths, 0, request.pitchTenths, false, minOf(commit + timeoutNs, until), ::speedActive)
+                DjiRsSpeedExchange(transport, nowNs).takeover(sequence, request.yawTenths, 0, request.pitchTenths, false, minOf(commit + timeoutNs, until), checkActive = ::speedActive)
             } catch (error: BenchAbort) {
                 if (!speedOutAttempted) channelKnown = true
                 throw error

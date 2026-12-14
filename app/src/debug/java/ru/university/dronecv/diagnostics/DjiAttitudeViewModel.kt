@@ -671,7 +671,8 @@ internal class DjiAttitudeViewModel(
                 } else profileLease.snapshot(selected.id, capture)?.takeIf {
                     it.source == selected.id && it.captureNs == capture
                 }?.installation?.geometryKey()
-            }, captureAfterNs = session::followCaptureBarrierNs)
+            }, captureAfterNs = session::followCaptureBarrierNs,
+            visualLoss = { session.invalidate(it, visualLoss = true) })
         val subscription = controller.observePhysicalCentering(
             yolo = {}, lk = { signal ->
                 if (searchRequest != null && signal?.kind == TrackingSampleKind.FRAME) {
@@ -703,7 +704,7 @@ internal class DjiAttitudeViewModel(
                 }
             },
             onInvalidated = {
-                adapter.lost()
+                adapter.lost(hard = true)
                 viewModelScope.launch { if (followSession === session) stopFollow("Камера остановлена или изменился источник") }
             })
         if (subscription == null || subscription.first != selected) {
@@ -721,7 +722,7 @@ internal class DjiAttitudeViewModel(
                 }) break
                 if (changed() && !profileChangeRevoked) {
                     profileChangeRevoked = true
-                    controller.withSimulationSource(selected) { adapter.lost() }
+                    controller.withSimulationSource(selected) { adapter.lost(hard = true) }
                 }
                 updateProfileUi()
                 if (searchRequest != null) {

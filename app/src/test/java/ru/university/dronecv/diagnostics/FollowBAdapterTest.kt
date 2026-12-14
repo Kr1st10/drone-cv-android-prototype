@@ -79,6 +79,38 @@ class FollowBAdapterTest {
         adapter.accept(ambiguous)
         assertEquals(listOf("frame:$t", "frame:$t", "loss:1"), events)
     }
+    @Test fun visualLossIsSeparatedFromHardContextOrTimingChanges() {
+        fun classify(next: TrackingSignal?, changeGeometry: Boolean = false): List<String> {
+            var g = "geometry-a"
+            val events = mutableListOf<String>()
+            val adapter = FollowBAdapter(2, { t + 10_000_000 },
+                { FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+                { _, _ -> }, { events += "hard" }, { g }, visualLoss = { events += "soft" })
+            adapter.accept(frame())
+            if (changeGeometry) g = "geometry-b"
+            adapter.accept(next)
+            return events
+        }
+        val first = frame(2)
+        val empty = first.copy(observation = first.observation.copy(estimate = null))
+        val ambiguous = first.copy(observation = first.observation.copy(reason = "yolo_ambiguous_or_other_target"))
+        val wrongSource = first.copy(observation = first.observation.copy(key = FrameKey(1, 3, 2)))
+        val wrongGeneration = first.copy(observation = first.observation.copy(key = FrameKey(2, 2, 2)))
+        assertEquals(listOf("soft"), classify(null))
+        assertEquals(listOf("soft"), classify(empty))
+        assertEquals(listOf("soft"), classify(ambiguous))
+        assertEquals(listOf("hard"), classify(wrongSource))
+        assertEquals(listOf("hard"), classify(wrongGeneration))
+        assertEquals(listOf("hard"), classify(first, changeGeometry = true))
+        assertEquals(listOf("hard"), classify(frame(2, clock = CaptureTimebase.UNKNOWN)))
+        val invalidYolo = first.copy(observation = first.observation.copy(lastYoloStamp =
+            FrameStamp(t, CaptureTimebase.UNKNOWN, t)))
+        val futureYolo = first.copy(observation = first.observation.copy(lastYoloStamp =
+            FrameStamp(t + 3_000_000, CaptureTimebase.ELAPSED_REALTIME, t + 3_000_000)))
+        assertEquals(listOf("hard"), classify(invalidYolo))
+        assertEquals(listOf("hard"), classify(futureYolo))
+    }
+
     @Test fun sameObservationCarriesNormalizedVerticalError() {
         var received: Double? = null
         val adapter = FollowBAdapter(2, { t + 10_000_000 },

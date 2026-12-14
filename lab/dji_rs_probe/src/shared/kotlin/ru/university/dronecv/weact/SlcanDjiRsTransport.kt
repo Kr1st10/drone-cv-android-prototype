@@ -120,7 +120,7 @@ internal class SlcanDjiRsTransport(
 
     override fun write(packet: ByteArray) = writeUntil(packet, nowNs() + ioTimeoutNs)
 
-    internal fun writeUntil(packet: ByteArray, deadline: Long, checkActive: () -> Unit = {}) {
+    internal fun writeUntil(packet: ByteArray, deadline: Long, checkActive: () -> Unit = {}, beforeFirstOut: () -> Unit = {}) {
         if (!prepared) throw IOException("Prepare receive before writing the RS SDK request")
         if (transmitUncertain) throw IOException("CAN transmission state is uncertain")
         operationId = nextOperationId.incrementAndGet()
@@ -135,6 +135,7 @@ internal class SlcanDjiRsTransport(
                 ensureThreadActive()
                 checkActive()
                 if (deadline - nowNs() <= 0) throw java.net.SocketTimeoutException("Deadline expired before CAN fragment")
+                if (!submitted) beforeFirstOut()
                 submitted = true
                 canOutAttempted = true
                 wire.expectAck(ClassicCanFrame(profile.txId, data).encode(), deadline, ::onLine)
