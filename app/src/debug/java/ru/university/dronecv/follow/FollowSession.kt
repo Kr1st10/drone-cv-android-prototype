@@ -232,7 +232,7 @@ internal class FollowSession private constructor(
         observation = null
         decision = controller.start(allowedProfile, context, nowNs())
         gateEpoch = if (allowedProfile != null && decision.state == FollowState.ACQUIRE && allowedProfile.maxSpeed <= 360.0) admission.enable() else null
-        if (allowedProfile != null && gateEpoch == null) decision = controller.stop()
+        if (allowedProfile != null && decision.state == FollowState.ACQUIRE && gateEpoch == null) decision = controller.stop()
         decision
     }
 

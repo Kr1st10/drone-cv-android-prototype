@@ -136,4 +136,25 @@ class FollowBAdapterTest {
         assertEquals(listOf("start","frame"),events)
     }
 
+    @Test fun rejectedGeometryStillPublishesOnlyFreshCandidateCaptureBeforeStart() {
+        val events=mutableListOf<String>()
+        val adapter=FollowBAdapter(2,{t+10_000_000},
+            { events += "start:${it.geometry}"; FollowDecision(FollowState.STOPPED,FollowReason.CONTEXT_CHANGED) },
+            { _,_ -> events += "observe" }, {}, { "5x" }, candidateCapture={ events += "capture:$it" })
+        adapter.accept(frame(clock=CaptureTimebase.UNKNOWN))
+        adapter.accept(frame().let { it.copy(observation=it.observation.copy(key=FrameKey(1,3,1))) })
+        assertEquals(emptyList<String>(), events)
+        adapter.accept(frame())
+        assertEquals(listOf("capture:${t+1_000_000}","start:5x"),events)
+    }
+
+    @Test fun startupMessageUsesFreshGeometryAndActualImuReason() {
+        val mismatch = practicalStartupIssues(t, t+10_000_000) { "geometry_changed" }
+        assertEquals(listOf("Геометрия профиля не подходит текущей камере или zoom"), mismatch)
+        assertEquals(listOf("Ожидаются корректные данные IMU"), practicalStartupIssues(t,t+10_000_000) { "anchor_pending" })
+        assertEquals(emptyList<String>(), practicalStartupIssues(t,t+10_000_000) { null })
+        assertEquals(listOf("Ожидается свежий кадр камеры"), practicalStartupIssues(t,t+250_000_000) { error("stale frame must not be checked") })
+        assertEquals(listOf("Ожидается свежий кадр камеры"), practicalStartupIssues(0,t) { error("no frame must not be checked") })
+    }
+
 }

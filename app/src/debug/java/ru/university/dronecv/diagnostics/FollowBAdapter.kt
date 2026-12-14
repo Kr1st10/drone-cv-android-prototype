@@ -15,6 +15,7 @@ internal class FollowBAdapter(
     private val geometry: (Long) -> String? = { null },
     private val captureAfterNs: () -> Long = { 0L },
     private val visualLoss: (Long) -> Unit = invalidate,
+    private val candidateCapture: (Long) -> Unit = {},
 ) {
     private var context: FollowContext? = null
     private var epoch = 0L
@@ -59,6 +60,7 @@ internal class FollowBAdapter(
         if (context == null) {
             val barrier = maxOf(revokedAt, captureAfterNs())
             if (checkNotNull(capture) <= barrier || checkNotNull(confirmation) <= barrier) return
+            candidateCapture(capture)
             val acquired = start(candidate)
             if (acquired.state == ru.university.dronecv.follow.FollowState.FAULT ||
                 (acquired.state == ru.university.dronecv.follow.FollowState.STOPPED &&

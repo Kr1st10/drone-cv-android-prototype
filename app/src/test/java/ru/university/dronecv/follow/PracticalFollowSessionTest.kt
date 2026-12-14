@@ -141,4 +141,19 @@ class PracticalFollowSessionTest {
         } finally { session.close(); session.closeCompletion.get(2,TimeUnit.SECONDS) }
     }
 
+    @Test fun mismatchedGeometryCannotAdmitAnyPacketAndKeepsReason() {
+        val clock=AtomicLong(1_000_000_000); val serial=SimulatedFollowSerial()
+        val profile=FollowProfile("practical:test","1x","recording:test",1.0,1.0,1.0,10.0,0.01,0.02)
+        val config=FollowTransportConfig(500_000,0x321,0x322,50,80_000_000,1_000_000_000,80_000_000)
+        val session=FollowSession.practical(clock::get,{serial},PracticalFollowAuthorization(profile,config){ _,_,_ -> null },manualCycles=true)
+        try {
+            val ctx=FollowContext(1,2,3,"5x"); val start=session.start(profile,ctx)
+            assertEquals(FollowState.STOPPED,start.state)
+            assertEquals(FollowReason.CONTEXT_CHANGED,start.reason)
+            session.observe(FollowObservation(ctx,start.epoch,1,clock.get(),clock.get(),true,true,true,.5),0)
+            repeat(3) { session.runTestCycle() }
+            assertEquals(0,serial.packets); assertEquals(0,serial.fragments)
+        } finally { session.close(); session.closeCompletion.get(2,TimeUnit.SECONDS) }
+    }
+
 }

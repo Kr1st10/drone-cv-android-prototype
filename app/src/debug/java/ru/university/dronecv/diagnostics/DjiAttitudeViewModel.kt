@@ -661,6 +661,7 @@ internal class DjiAttitudeViewModel(
                 followStatus("Цель B наблюдается$profileNotice")
             },
             invalidate = { revision ->
+                latestCapture.set(0L)
                 session.invalidate(revision)
                 followStatus("Цель B потеряна; ожидание новой подтверждённой рамки$profileNotice")
             },
@@ -672,7 +673,8 @@ internal class DjiAttitudeViewModel(
                     it.source == selected.id && it.captureNs == capture
                 }?.installation?.geometryKey()
             }, captureAfterNs = session::followCaptureBarrierNs,
-            visualLoss = { session.invalidate(it, visualLoss = true) })
+            visualLoss = { latestCapture.set(0L); session.invalidate(it, visualLoss = true) },
+            candidateCapture = { latestCapture.set(it) })
         val subscription = controller.observePhysicalCentering(
             yolo = {}, lk = { signal ->
                 if (searchRequest != null && signal?.kind == TrackingSampleKind.FRAME) {
@@ -1530,13 +1532,20 @@ private fun readDjiYaw(
 }
 
 private fun practicalReasonText(reason: String): String = when (reason) {
-    "anchor_pending" -> "ожидается неподвижность (anchor_pending)"
+    "anchor_pending" -> "ожидаются корректные данные IMU (anchor_pending)"
     "anchor_not_quiet" -> "установка движется (anchor_not_quiet)"
-    "anchor_timeout" -> "не удалось дождаться неподвижности за 3 с (anchor_timeout)"
+    "anchor_timeout" -> "не удалось получить данные IMU за 3 с (anchor_timeout)"
     else -> reason
 }
 
-private fun sessionPracticalIssue(runtime: PracticalGyroRuntime?, source: Long, capture: Long, now: Long): List<String> {
-    if (runtime == null || capture <= 0) return listOf("Подготовка: уберите руки, ждём неподвижность и кадр (до 3 с)")
-    return runtime.check(source, capture, now)?.let { listOf(if (it == "anchor_pending") "Подготовка: уберите руки, ждём неподвижность (до 3 с)" else it) } ?: emptyList()
+private fun sessionPracticalIssue(runtime: PracticalGyroRuntime?, source: Long, capture: Long, now: Long): List<String> =
+    practicalStartupIssues(capture, now) { runtime?.check(source, capture, now) ?: if (runtime == null) "gyro_unavailable" else null }
+
+internal fun practicalStartupIssues(capture: Long, now: Long, check: () -> String?): List<String> {
+    if (capture <= 0 || now < capture || now - capture >= 250_000_000L) return listOf("Ожидается свежий кадр камеры")
+    return check()?.let { listOf(when (it) {
+        "anchor_pending" -> "Ожидаются корректные данные IMU"
+        "geometry_changed" -> "Геометрия профиля не подходит текущей камере или zoom"
+        else -> it
+    }) } ?: emptyList()
 }
