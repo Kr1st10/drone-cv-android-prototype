@@ -36,11 +36,11 @@ if (process.argv.includes('--oracle')) {
   console.log(JSON.stringify(cases.map(c => measure(c.profile, c.render, c.distance_cm, c.mm_per_css_px, geometry))));
   process.exit(0);
 }
-assert.deepEqual(Array.from(profiles.slice(1), p => Array.from(p.dimensions_mm)), [[578.5, 528.7, 80.5], [590, 530, 200], [500, 419, 60]]);
-assert.equal(new Set(profiles.map(p => p.id)).size, 4);
+assert.deepEqual(Array.from(profiles.filter(p => !p.measurements_mm), p => Array.from(p.dimensions_mm)), [[578.5, 528.7, 80.5], [590, 530, 200], [500, 419, 60]]);
+assert.equal(new Set(profiles.map(p => p.id)).size, 5);
 for (const p of profiles) {
-  if (p.id !== 'cabinet_reference') assert.match(p.source, /^https:\/\//);
-  assert.equal(p.photos.length, p.id === 'cabinet_reference' ? 11 : 3);
+  if (!p.measurements_mm) assert.match(p.source, /^https:\/\//);
+  assert.equal(p.photos.length, p.id === 'cabinet_reference' ? 11 : p.id === 'cabinet_payload' ? 4 : 3);
   assert.equal(new Set(p.photos.map(photo => photo.id)).size, p.photos.length);
   for (const photo of p.photos) {
     assert.equal(photo.axis, null); // no verified physical segment was supplied for these real pictures
@@ -48,7 +48,7 @@ for (const p of profiles) {
     if (photo.file) assert.ok(fs.existsSync(new URL('../' + photo.file, import.meta.url)));
   }
 }
-assert.equal(profiles.flatMap(p => p.photos).filter(p => p.file).length, 17);
+assert.equal(profiles.flatMap(p => p.photos).filter(p => p.file).length, 21);
 const profile = { photos: [{ id: 'fixture', file: 'TEST ONLY', width: 1000, height: 500, bounds_px: [100, 50, 400, 200],
   model_confirmed: true, projection_confirmed: true,
   axis: { from: [100, 100], to: [400, 100], real_cm: 57.85, source: 'SYNTHETIC axis — not a real photograph' } }] };

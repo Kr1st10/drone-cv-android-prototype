@@ -425,10 +425,50 @@
     };
     cabinetPhotos.push(photo);
   }
-  const trialSequence = [
-    ['original', 'neutral'], ['clean', 'neutral'], ['clean', forestBackground]
-  ].flatMap(([variant, background]) => cabinetPhotos.filter(p => p.variants?.[variant])
-    .map(photo => ({ photo, variant, background })));
+  const payloadPhotos = [
+    { number: 2751, name: 'front', size: [1536, 2048], crop: [264, 927, 1167, 1129],
+      bounds: [276, 939, 1155, 1117], points: [[470, 994], [957, 997]],
+      sourceSha: '509ee35a32766ebbc6f9ca3bde34b391aa6d98442856ec1d0caa17d146c4078d',
+      assetSha: '2ac9a205b79c8df27ec888360dea0b3b38eaa24e6ee5659661a635e3ef99d9e3' },
+    { number: 2704, name: 'top', size: [1536, 2048], crop: [122, 183, 1420, 1372],
+      bounds: [134, 195, 1408, 1360], points: [[350, 475], [1115, 1110]],
+      sourceSha: 'c031d3b344fbbd68abe74894d0a3df62b3e05f95e0fde220613fd51db1c4190b',
+      assetSha: '87754c5bcc862cfefe480b2f06fde42939cd3f1e32ce3d35f09804e14d02ebac' },
+    { number: 2755, name: 'oblique_15', size: [1536, 2048], crop: [433, 667, 1242, 892],
+      bounds: [445, 679, 1230, 880], points: [[538, 747], [1096, 757]],
+      sourceSha: 'e7b9816155f96b9621de387bf0958f31ad2511fa552f3a16828cdca5d7b34d4c',
+      assetSha: 'c417ddfa4ab38c4aec00f2ea5ce7dcf50b3213c324ea8912066d5fe182ca3307' },
+    { number: 2711, name: 'oblique_45', size: [1086, 1448], crop: [11, 317, 1076, 1136],
+      bounds: [23, 329, 1064, 1124], points: [[217, 562], [865, 670]],
+      sourceSha: '6e1e7ab47e1b57ab3ee5764da070a02d1777648beaa6ce57594b40e4577d178f',
+      assetSha: 'e81b4e4ec70b7da24525ea20de84c369263cad798e464d348d1fe02e36380b64' }
+  ].map(({ number, name, size, crop, bounds, points, sourceSha, assetSha }) => {
+    const reference = cabinetPhotos.find(p => p.id === 'cabinet_img_' + number + '_v2');
+    const id = 'cabinet_payload_' + number + '_v1';
+    const base = 'reference_assets/cabinet/payload/' + name;
+    const file = base + '_trial.png';
+    const [left, top, right, bottom] = crop;
+    const toCrop = ([x, y]) => [x - left, y - top];
+    return {
+      id, view: reference.view,
+      label: reference.view === 'oblique' ? 'Под углом · 45° × ' + reference.operator_angles_deg.elevation + '°'
+        : reference.label.replace(/ · IMG_\d+$/, ''),
+      file, source: base + '_source.png', source_sha256: sourceSha, width: right - left, height: bottom - top,
+      bounds_px: [...toCrop(bounds.slice(0, 2)), ...toCrop(bounds.slice(2))],
+      original_size_px: size, crop_px: crop, source_points_px: points, source_photo_id: 'cargo_IMG_' + number,
+      transparent: true, model_confirmed: true, object_complete: true, projection_confirmed: false, axis: null,
+      geometry_revision: reference.geometry_revision, operator_angles_deg: reference.operator_angles_deg,
+      review_segment: { ...reference.review_segment, from: toCrop(points[0]), to: toCrop(points[1]) },
+      asset_revision: 'cabinet_payload_crop_v1',
+      variants: { clean: { id: id + '_clean', file, sha256: assetSha, maskRevision: 'supplied_alpha_v1' } },
+      issue: 'Цифровой макет груза. Для A–B взята та же пара моторов и модельная проекция соответствующего ракурса. ' +
+        'Перспектива снимка не калибрована.'
+    };
+  });
+  profiles.splice(1, 0, {
+    ...profiles[0], id: 'cabinet_payload', model: 'Кабинетный БПЛА с грузом', photos: payloadPhotos,
+    dimension_note: 'Размеры и моторная база относятся к исходному коптеру. Дальность оценивается по A–B.'
+  });
   const positive = v => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
   /**
@@ -647,7 +687,8 @@
       if (p !== photo) trialTarget = null;
       photo = p;
       const generation = ++loadGeneration;
-      if (!p.variants?.[variant]) variant = 'original';
+      if (!p.variants) variant = 'original';
+      else if (!p.variants[variant]) variant = p.variants.original ? 'original' : 'clean';
       const file = p.variants?.[variant].file ?? p.file;
       loaded = false; loadState = file ? 'loading' : 'missing'; targetError = '';
       describePhoto(p);
@@ -675,7 +716,7 @@
       selected = profiles.find(p => p.id === select.value) || profiles[0];
       photoSelect.replaceChildren();
       const paired = document.createElement('optgroup');
-      paired.label = 'Сравнение фона';
+      paired.label = selected.id === 'cabinet_payload' ? 'Ракурсы с грузом' : 'Сравнение фона';
       for (const p of selected.photos) {
         const option = new Option(p.label, p.id);
         if (p.variants) paired.append(option);
@@ -714,8 +755,9 @@
       trialSummary.hidden = trialPhase !== 'idle' || !latestTrial;
       $('referenceCenter').disabled = trialPhase !== 'idle' || (offsetX === 0 && offsetY === 0);
       const visibleAsset = loaded ? p.variants?.[variant] : null;
-      $('referenceVariantLabel').classList.toggle('hidden', !paired);
+      $('referenceVariantLabel').classList.toggle('hidden', !p.variants?.original);
       $('referenceVariant').value = variant;
+      $('referenceVariant').options[0].disabled = paired && !p.variants.original;
       $('referenceVariant').options[1].disabled = !p.variants?.clean;
       $('referenceVariantNote').classList.toggle('hidden', !p.pending);
       $('referenceVariantNote').textContent = p.pending ? 'Чистый фон недоступен. ' + p.pending : '';
@@ -1076,20 +1118,26 @@
       return fitsPlacement(p, imageScale, Math.min(area.width, innerWidth),
         Math.min(area.height, innerHeight), ...pairedPosition);
     }
-    function trialSequenceIndex() {
-      return trialSequence.findIndex(entry => entry.photo === photo &&
+    function trialSequence() {
+      return [['original', 'neutral'], ['clean', 'neutral'], ['clean', forestBackground]]
+        .flatMap(([variant, background]) => selected.photos.filter(p => p.variants?.[variant])
+          .map(photo => ({ photo, variant, background })));
+    }
+    function trialSequenceIndex(sequence) {
+      return sequence.findIndex(entry => entry.photo === photo &&
         entry.variant === variant && entry.background === pairedBackground);
     }
     function updateTrialNavigation() {
-      const index = trialSequenceIndex();
+      const sequence = trialSequence();
+      const index = trialSequenceIndex(sequence);
       const waiting = !!trialPhotoRequest;
       $('referenceTrialPrevious').disabled = waiting || index <= 0;
-      $('referenceTrialNext').disabled = waiting || index >= trialSequence.length - 1;
+      $('referenceTrialNext').disabled = waiting || index >= sequence.length - 1;
       for (const id of ['referenceTrialSmaller', 'referenceTrialLarger', 'referenceTrialSave']) $(id).disabled = waiting;
       for (const button of movementButtons) button.disabled = waiting;
       $('referenceTrialCenter').disabled = waiting;
       $('referenceTrialSequence').textContent = index < 0 ? 'Начало серии по кнопке «Вперёд»'
-        : `${index + 1}/${trialSequence.length} · ${photo.source_photo_id} · ${variantLabel(variant)} · ${backgroundLabel(pairedBackground)}`;
+        : `${index + 1}/${sequence.length} · ${photo.source_photo_id} · ${variantLabel(variant)} · ${backgroundLabel(pairedBackground)}`;
     }
     async function decodeTrialImage(url, p) {
       const cached = decodedImages.get(url);
@@ -1103,7 +1151,8 @@
     }
     async function stepTrialPhoto(direction) {
       if (trialPhase !== 'active' || document.fullscreenElement !== viewport || !photo.variants || trialPhotoRequest) return;
-      const entry = trialSequence[trialSequenceIndex() + direction];
+      const sequence = trialSequence();
+      const entry = sequence[trialSequenceIndex(sequence) + direction];
       if (!entry) return;
       const request = {};
       trialPhotoRequest = request;

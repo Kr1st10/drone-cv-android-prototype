@@ -10,7 +10,7 @@ page.on('request',r=>{if(/^https?:/.test(r.url()))remote.push(r.url());});
 await page.goto('file://'+path.join(path.resolve(process.argv[2]),'gallery.html'));
 await page.click('[data-section=reference]');
 assert.equal(await page.inputValue('#referenceDrone'),'cabinet_reference');
-assert.equal(await page.locator('#referenceDrone option').count(),4);
+assert.equal(await page.locator('#referenceDrone option').count(),5);
 await page.click('#screenCalibBtn'); await page.fill('#screenLineCm','10'); await page.click('#applyScreenCalib'); await page.keyboard.press('Escape');
 await page.fill('#distance','434');
 const snap=()=>page.evaluate(()=>referenceTab.snapshot());

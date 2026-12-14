@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Лесная сцена · Движение на 50 м</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #e9eee8; background: #151a17; font: 16px/1.5 system-ui, sans-serif; }
+    main { width: min(100% - 40px, 960px); margin: 32px auto 48px; }
+    h1 { margin: 0 0 12px; font-size: clamp(24px, 4vw, 36px); }
+    p { margin: 8px 0; }
+    fieldset { border: 0; padding: 0; margin: 16px 0; }
+    legend { font-weight: 650; }
+    .fields { display: flex; flex-wrap: wrap; gap: 12px 20px; margin-top: 8px; }
+    label { display: grid; gap: 3px; }
+    input, select, button { font: inherit; border: 1px solid #79877d; border-radius: 5px; padding: 6px 10px; }
+    input, select { background: #232b25; color: inherit; }
+    input { width: 10rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .actions [hidden] { display: none; }
+    button { color: #132017; background: #c8ddcb; font-weight: 650; }
+    button:disabled, fieldset:disabled input { opacity: .65; }
+    :focus-visible { outline: 2px solid #b3dfbd; outline-offset: 3px; }
+    #ruler { display: block; width: min(100% - 4px, 400px); height: 24px; overflow: visible; margin: 8px 2px; color: #c8ddcb; }
+    .credit { font-size: .875rem; color: #cfdbd1; }
+    .credit a { color: #c8ddcb; }
+    #scene { display: grid; place-items: center; position: relative; overflow: hidden; background: #25342a; }
+    #scene:fullscreen, #scene:fullscreen * { cursor: none; }
+    #scene::backdrop { background: #25342a; }
+    #forest { aspect-ratio: 4 / 3; position: relative; overflow: hidden; }
+    #background { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+    #silhouette { position: absolute; display: block; height: auto; transform: translate(-50%, -50%); pointer-events: none; }
+    #silhouette[hidden] { display: none; }
+    #status { min-height: 1.5em; color: #cfdbd1; }
+  </style>
+  <script src="reference_drones.js" defer></script>
+  <script src="forest-motion.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Движение на лесном фоне</h1>
+    <p>Измерьте риски и расстояние от камеры до экрана, чтобы задать начальный размер для 50 м. Стартовую точку можно выбрать на фотографии.</p>
+    <form id="settings">
+      <div class="fields">
+        <label>Ракурс
+          <select id="silhouette-choice"></select>
+        </label>
+        <label>Фон
+          <select id="background-choice">
+            <option value="forest-belt">Лесополоса</option>
+            <option value="full-photo">Полный кадр</option>
+          </select>
+        </label>
+        <label>Маршрут
+          <select id="route-choice">
+            <option value="left-right">Влево-вправо</option>
+            <option value="sharp-turn">Резкий разворот</option>
+            <option value="approach-sideways">Приближение с уходом вбок</option>
+          </select>
+        </label>
+        <label>Темп движения
+          <select id="tempo-choice">
+            <option value="16000">16 с · медленный</option>
+            <option value="8000">8 с · средний</option>
+            <option value="4000">4 с · быстрый</option>
+          </select>
+        </label>
+      </div>
+      <fieldset id="calibration">
+        <legend>Калибровка экрана</legend>
+        <svg id="ruler" viewBox="0 0 400 24" preserveAspectRatio="none" role="img" aria-label="Линия между двумя рисками">
+          <path d="M0 12H400 M0 2V22 M400 2V22" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <div class="fields">
+          <label>Между рисками, см <input id="ruler-cm" type="number" min="0.01" step="any" required></label>
+          <label>От камеры до экрана, см <input id="distance-cm" type="number" min="0.01" step="any" required></label>
+          <label>Старт слева, % фото <input id="start-x" type="number" min="0" max="100" step="any" value="56" required></label>
+          <label>Старт сверху, % фото <input id="start-y" type="number" min="0" max="100" step="any" value="34" required></label>
+        </div>
+      </fieldset>
+      <div class="actions">
+        <button id="lock" type="submit">Зафиксировать сцену</button>
+        <button id="edit" type="button" hidden>Изменить сцену</button>
+        <button id="fullscreen" type="button" disabled>Полный экран</button>
+        <button id="export" type="button" disabled>Скачать JSON прогона</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <p><kbd>Пробел</kbd> запускает 10 с покоя, затем маршрут с выбранным темпом. <kbd>R</kbd> возвращает силуэт на старт. После прогона нажмите <kbd>Esc</kbd> и скачайте JSON.</p>
+    <p class="credit">Фото «Лесополоса.» — Станислав Соломахин. Края обрезаны при вписывании. <a href="https://commons.wikimedia.org/wiki/File:Лесополоса._-_panoramio.jpg">Источник</a> · <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></p>
+    <div id="scene" aria-label="Лесная фотография и силуэт дрона">
+      <div id="forest">
+        <img id="background" src="reference_assets/forest_belt_solomakhin.jpg" alt="">
+        <img id="silhouette" alt="">
+      </div>
+    </div>
+  </main>
+</body>
+</html>
