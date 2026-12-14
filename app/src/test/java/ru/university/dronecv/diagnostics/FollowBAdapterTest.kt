@@ -51,8 +51,46 @@ class FollowBAdapterTest {
         adapter.accept(frame(2))
         now = t + 20_000_000
         adapter.accept(frame(15, yolo = t + 11_000_000))
-        assertEquals(listOf("start:camera-a-crop-zoom-1", "frame", "loss",
-            "start:camera-a-crop-zoom-2", "frame"), events)
+        assertEquals(listOf("start:camera-a-crop-zoom-1", "frame", "loss"), events)
+    }
+
+
+    @Test fun zoomChangeAfterSoftLossPermanentlyRevokesSession() {
+        var geometry = "one"
+        val events = mutableListOf<String>()
+        val adapter = FollowBAdapter(2, { t + 20_000_000 },
+            { events += "start"; FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+            { _, _ -> events += "frame" }, { events += "hard" }, { geometry },
+            visualLoss = { events += "soft" }, onGeometryChange = { events += "stop" })
+        adapter.accept(frame())
+        adapter.accept(null)
+        geometry = "five"
+        adapter.accept(frame(2))
+        geometry = "one"
+        adapter.accept(frame(3))
+        assertEquals(listOf("start", "frame", "soft", "hard", "stop"), events)
+    }
+
+    @Test fun sourceOrGenerationChangeAfterLossEndsSessionWhileSameContextCanReacquire() {
+        for (changed in listOf(false, true)) {
+            for (sourceChanged in listOf(false, true)) {
+                var now = t + 10_000_000
+                val events = mutableListOf<String>()
+                val adapter = FollowBAdapter(2, { now },
+                    { events += "start"; FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+                    { _, _ -> events += "frame" }, { events += "hard" }, { "geometry" },
+                    visualLoss = { events += "soft" }, onGeometryChange = { events += "stop" })
+                adapter.accept(frame()); adapter.accept(null)
+                now = t + 20_000_000
+                val next = frame(15, yolo = t + 11_000_000).let { f ->
+                    if (!changed) f else f.copy(observation = f.observation.copy(
+                        key = if (sourceChanged) FrameKey(1, 3, 15) else FrameKey(2, 2, 15)))
+                }
+                adapter.accept(next)
+                assertEquals(if (changed) listOf("start", "frame", "soft", "hard", "stop")
+                    else listOf("start", "frame", "soft", "start", "frame"), events)
+            }
+        }
     }
 
     @Test fun unsynchronizedClockNeverPublishesFrame() {

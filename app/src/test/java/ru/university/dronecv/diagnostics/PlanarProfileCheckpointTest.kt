@@ -77,4 +77,40 @@ class PlanarProfileCheckpointTest {
         assertNull(PlanarProfileCheckpoint.decode(edit(good) { p -> p.getJSONArray("pulses").getJSONObject(0).put("outFirst", 1_000_000_000L) }).profile)
     }
 
+    @Test fun syntheticBankRoundTripAndExactGeometrySelection() {
+        val one = candidate()
+        val g = one.measurement.geometry
+        val fiveMeasurement = one.measurement.copy(recordingId="synthetic-five", geometry=g.copy(result=g.result.copy(zoom=5f, physicalId="4")))
+        val five = checkNotNull(validatePlanarPracticalProfile(fiveMeasurement, one.workspace, true).profile)
+        val saved=PlanarProfileBank.decode(PlanarProfileBank.encode(listOf(one,five)))
+        assertEquals(listOf(one,five),saved)
+        assertEquals(one,PlanarProfileBank.select(saved,g))
+        assertEquals(five,PlanarProfileBank.select(saved,fiveMeasurement.geometry))
+        assertEquals(one,PlanarProfileBank.select(saved,g))
+        assertEquals(one,PlanarProfileBank.select(saved,g.copy(source=3,captureNs=999)))
+        assertNull(PlanarProfileBank.select(saved,null))
+        assertNull(PlanarProfileBank.select(saved,g.copy(result=g.result.copy(zoom=5f))))
+        assertNull(PlanarProfileBank.select(saved,g.copy(crop=listOf(0,0,99,100))))
+        assertEquals(listOf(one,five),PlanarProfileBank.upsert(listOf(one),five))
+        val replacementMeasurement=five.measurement.copy(recordingId="replacement", geometry=g)
+        val replacement=checkNotNull(validatePlanarPracticalProfile(replacementMeasurement,one.workspace,true).profile)
+        assertEquals(listOf(five,replacement),PlanarProfileBank.upsert(listOf(one,five),replacement))
+    }
+
+    @Test fun syntheticBankRejectsDuplicateGeometryBadEntryAndQuota() {
+        val one=candidate(); val encoded=PlanarProfileCheckpoint.encode(one)
+        fun rejects(action: () -> Unit) { try { action(); fail("invalid bank accepted") } catch (_: Exception) {} }
+        rejects { PlanarProfileBank.validate(listOf(one,one)) }
+        rejects { PlanarProfileBank.decode(JSONObject().put("schema",1).put("profiles",org.json.JSONArray().put(encoded).put(encoded)).toString()) }
+        rejects { PlanarProfileBank.decode(JSONObject().put("schema",1).put("profiles",org.json.JSONArray().put("broken")).toString()) }
+        rejects { PlanarProfileBank.decode(" ".repeat(PlanarProfileBank.MAX_BYTES+1)) }
+        val variants=(1..3).map { i -> val g=one.measurement.geometry.copy(result=one.measurement.geometry.result.copy(zoom=i.toFloat()))
+            val m=one.measurement.copy(recordingId="synthetic-$i",geometry=g)
+            checkNotNull(validatePlanarPracticalProfile(m,one.workspace,true).profile) }
+        rejects { PlanarProfileBank.encode(variants) }
+        val duplicateId = checkNotNull(validatePlanarPracticalProfile(
+            one.measurement.copy(geometry = variants[1].measurement.geometry), one.workspace, true).profile)
+        rejects { PlanarProfileBank.encode(listOf(one, duplicateId)) }
+    }
+
 }

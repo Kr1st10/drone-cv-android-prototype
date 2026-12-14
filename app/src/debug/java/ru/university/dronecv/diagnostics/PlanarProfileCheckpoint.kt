@@ -74,7 +74,7 @@ internal object PlanarProfileCheckpoint {
         } catch (_: Exception) { reject() }
     }
 
-    private fun strictJson(text: String) {
+    internal fun strictJson(text: String) {
         var pos = 0
         fun whitespace() { while (pos < text.length && text[pos] in " \t\r\n") pos++ }
         fun string(): String {

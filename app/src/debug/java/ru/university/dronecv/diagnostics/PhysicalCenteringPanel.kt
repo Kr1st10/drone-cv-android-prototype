@@ -17,6 +17,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -84,6 +87,9 @@ internal fun PhysicalCenteringControls(
         importRevision?.let { model.finishFollowProfileImport(uri, it) }
         importRevision = null
     }
+    LaunchedEffect(model, controller) {
+        while (isActive) { model.refreshPlanarSelection(controller); delay(100) }
+    }
     DisposableEffect(model, controller) {
         onDispose { model.stopCentering(CenteringStop.CAMERA_LEFT); model.stopFollow("Выход из камеры") }
     }
@@ -92,6 +98,8 @@ internal fun PhysicalCenteringControls(
         enabled = if (state.running) !state.stopping else yoloReady && usb.action == null && !follow.running && !recording.running && !bench.running,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("physical-centering-toggle"),
     ) { Text(if (state.running) "Стоп автоцентрирования" else "Автоцентрирование DJI") }
+    if (practical.planarBankCount > 0 && !follow.running) Text(
+        "Сохранено профилей 2D: ${practical.planarBankCount}. Выбор — по свежей геометрии камеры.", style = MaterialTheme.typography.bodySmall)
     if (practical.applied && !follow.running) Row {
         Checkbox(practicalConfirmed, { checked -> model.editLaunchSettings { current -> current.copy(confirmed = checked) } }, enabled = settingsReady)
         Text("Подтверждаю крепление и рабочее пространство", style = MaterialTheme.typography.bodySmall)

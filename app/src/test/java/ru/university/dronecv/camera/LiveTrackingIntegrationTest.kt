@@ -150,6 +150,38 @@ class LiveTrackingIntegrationTest {
         }
     }
 
+    @Test fun `selection exposure requires current fresh frame and matching source`() {
+        val f = Fixture(); f.start(); f.detections = emptyList()
+        val binding = ExposureEvidenceStore.bind()
+        val result = ExposureResult("logical", "physical", 1f, "crop", true)
+        try {
+            ExposureEvidenceStore.activate(binding, f.sources)
+            f.frame(0); f.ml.step(); f.vision.drain()
+            val capture = 1_028_000_000L
+            ExposureEvidenceStore.result(binding, capture, result)
+            ExposureEvidenceStore.frame(binding, f.sources, capture, 100, 100, listOf(0, 0, 100, 100), 0)
+            f.frame(33); f.vision.drain()
+            val evidence = f.controller.currentCenteringExposure(f.now)
+            assertEquals(capture, evidence?.captureNs)
+            assertEquals(result, evidence?.result)
+            assertNull(f.controller.currentCenteringExposure(capture + 250_000_000L))
+            ExposureEvidenceStore.activate(binding, f.sources + 1)
+            assertNull(f.controller.currentCenteringExposure(f.now))
+            ExposureEvidenceStore.activate(binding, f.sources)
+            ExposureEvidenceStore.result(binding, 1_061_000_000L, result)
+            ExposureEvidenceStore.frame(binding, f.sources, 1_061_000_000L, 100, 100, listOf(0, 0, 100, 100), 0)
+            f.frame(66, known = false); f.vision.drain()
+            assertNull(f.controller.currentCenteringExposure(f.now))
+            f.controller.configure(false, .5f)
+            assertNull(f.controller.currentCenteringExposure(f.now))
+            f.controller.newSource()
+            assertNull(f.controller.currentCenteringExposure(f.now))
+        } finally {
+            ExposureEvidenceStore.unbind(binding)
+            f.controller.close(); f.ml.drain(); f.vision.drain()
+        }
+    }
+
     @Test fun `real YOLO outcome is delivered before replay including empty detections`() {
         for (detected in listOf(true, false)) {
             val f = Fixture(); f.start(); f.acquire()
