@@ -51,6 +51,7 @@ import kotlinx.coroutines.delay
 import ru.university.dronecv.BuildConfig
 import ru.university.dronecv.PackagedBuild
 import ru.university.dronecv.detection.highestConfidenceVisibleDetection
+import ru.university.dronecv.diagnostics.DemoDjiControls
 import ru.university.dronecv.diagnostics.DiagnosticPanel
 import ru.university.dronecv.diagnostics.DiagnosticReadings
 import ru.university.dronecv.diagnostics.DiagnosticViewModel
@@ -113,7 +114,9 @@ internal fun LiveCameraContent(
             }
         }
         val controls: @Composable (Modifier) -> Unit = { modifier ->
-            LiveControls(state, running, confidence, onRunningChange, onConfidenceChange,
+            if (BuildConfig.DEMO_MODE) {
+                DemoControls(state, running, onRunningChange, recoverableIssue, diagnostics, threadState, probe, controller, modifier)
+            } else LiveControls(state, running, confidence, onRunningChange, onConfidenceChange,
                 recoverableIssue, diagnostics, motionModel, threadState, controller::requestThreads, probe, controller, oneTurn, modifier, sectionState, expandedState, onOpenJournals, pilot)
         }
         if (landscape) {
@@ -135,6 +138,63 @@ internal fun LiveCameraContent(
             Modifier.fillMaxWidth().height(panelHeight)
         }
         controls(panelModifier.align(Alignment.BottomEnd))
+    }
+}
+
+@Composable
+private fun DemoControls(
+    state: LiveState, running: Boolean, onRunningChange: (Boolean) -> Unit, issue: String?,
+    diagnostics: DiagnosticViewModel, threads: ThreadConfiguration, probe: CameraProbeState,
+    controller: LiveController<CameraFrameSnapshot>, modifier: Modifier,
+) {
+    fun changeZoom(zoom: Float) {
+        when (val decision = zoomRequest(zoom, probe.zoomRange)) {
+            is ZoomDecision.Unavailable -> probe.warning = decision.reason
+            is ZoomDecision.Request -> {
+                controller.configure(false, 0.5f, "camera_configuration_changed")
+                diagnostics.stop(true, "Camera zoom changed")
+                probe.activePhysicalId = null; probe.actualZoom = null; probe.captureZoom = null
+                probe.warning = null; probe.loading = true; probe.physicalId = null
+                probe.requestedZoom = decision.ratio; probe.selectionEpoch++
+            }
+        }
+    }
+    Column(modifier.background(MaterialTheme.colorScheme.surface).padding(8.dp)) {
+        PhysicalSafetyAction {
+            DemoDetectionButton(running, !threads.switching) { onRunningChange(!running) }
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DemoZoomButtons(!probe.loading, ::changeZoom)
+            DemoDjiControls(controller, running && state.phase == LivePhase.RUNNING && !threads.switching)
+            val detectionStatus = when {
+                issue != null -> issue
+                state.error != null -> state.error.toString()
+                !running -> "Детекция остановлена"
+                state.phase == LivePhase.RUNNING -> "Детекция работает"
+                else -> "Подготовка детекции…"
+            }
+            Text(detectionStatus, style = MaterialTheme.typography.bodySmall)
+            probe.warning?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            threads.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@Composable
+internal fun DemoDetectionButton(running: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(if (running) "Остановить детекцию" else "Начать детекцию")
+    }
+}
+
+@Composable
+internal fun DemoZoomButtons(enabled: Boolean, onChange: (Float) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(1f, 5f).forEach { zoom ->
+            OutlinedButton(onClick = { onChange(zoom) }, enabled = enabled,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("${zoom.toInt()}×") }
+        }
     }
 }
 

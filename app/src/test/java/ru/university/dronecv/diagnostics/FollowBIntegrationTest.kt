@@ -22,7 +22,8 @@ class FollowBIntegrationTest {
     @Test fun bFramesDriveSimulatedOwnerAndLossRevokesIt() {
         val serial = SimulatedFollowSerial()
         val session = FollowSession.simulated(System::nanoTime, serial)
-        val profile = FollowProfile("simulation", "200x100", "simulation only", 1.0, 1.0, 30.0, 1000.0, .01, .02)
+        val profile = effectivePracticalFollowControl(
+            FollowProfile("simulation", "200x100", "simulation only", 1.0, 1.0, 30.0, 1000.0, .01, .02), false)
         var revision = 0L
         val adapter = FollowBAdapter(2, System::nanoTime, { session.start(profile, it) },
             { value, rev -> session.observe(value, rev) }, { rev -> revision = rev; session.invalidate(rev) })

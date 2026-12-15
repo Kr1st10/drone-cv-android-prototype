@@ -82,6 +82,11 @@ internal class FollowSession private constructor(
     private var acceptedExchanges = 0L
     private var motionAttempted = false
     private var neutralPending = false
+    // Both flags are guarded by lock; only an ordinary target loss may finish a begun packet.
+    private var firstOutCommitted = false
+    private var finishAfterVisualLoss = false
+    private var hardRevoked = false
+    private var visualZeroBarrierNs = 0L
     private val yawHistory = FollowYawHistory()
     private var nextYawNs: Long? = null
     private var bootstrapBarrierNs: Long? = null
@@ -194,7 +199,7 @@ internal class FollowSession private constructor(
         true
     }
     fun searchStatus(): SearchStatus? = synchronized(lock) { search?.status() }
-    fun followCaptureBarrierNs(): Long = synchronized(lock) { if(searchDriving || neutralPending) Long.MAX_VALUE else searchBarrierNs }
+    fun followCaptureBarrierNs(): Long = synchronized(lock) { if(searchDriving || neutralPending) Long.MAX_VALUE else maxOf(searchBarrierNs, visualZeroBarrierNs) }
     fun observeSearchFrame(frame: SearchFrame) = synchronized(lock) {
         val c=search ?: return
         if (!searchDriving) return
@@ -212,7 +217,7 @@ internal class FollowSession private constructor(
     }
 
     fun start(profile: FollowProfile?, context: FollowContext): FollowDecision = synchronized(lock) {
-        if (closed || fault || searchDriving) return decision
+        if (closed || fault || searchDriving || neutralPending || firstOutCommitted) return decision
         admission.revoke()
         clearPose()
         neutralPending = motionAttempted
@@ -227,7 +232,7 @@ internal class FollowSession private constructor(
         observation = null
         decision = controller.start(allowedProfile, context, nowNs())
         gateEpoch = if (allowedProfile != null && decision.state == FollowState.ACQUIRE && allowedProfile.maxSpeed <= 360.0) admission.enable() else null
-        if (allowedProfile != null && gateEpoch == null) decision = controller.stop()
+        if (allowedProfile != null && decision.state == FollowState.ACQUIRE && gateEpoch == null) decision = controller.stop()
         decision
     }
 
@@ -242,10 +247,12 @@ internal class FollowSession private constructor(
         decision
     }
 
-    fun invalidate(lossRevision: Long): FollowDecision = synchronized(lock) {
+    fun invalidate(lossRevision: Long, visualLoss: Boolean = false): FollowDecision = synchronized(lock) {
         clearPose()
         search?.fail("source_invalidated")
-        event("revoke", "reason=loss revision=$lossRevision")
+        event("revoke", "reason=loss revision=$lossRevision visual=$visualLoss")
+        if (!visualLoss) hardRevoked = true
+        finishAfterVisualLoss = visualLoss && firstOutCommitted && !hardRevoked
         if (lossRevision > this.lossRevision) this.lossRevision = lossRevision
         admission.revoke(); gateEpoch = null; observation = null; neutralPending = motionAttempted
         bootstrapBarrierNs = null
@@ -256,6 +263,8 @@ internal class FollowSession private constructor(
     fun stop(): FollowDecision = synchronized(lock) {
         clearPose()
         search?.fail("stop")
+        hardRevoked = true
+        finishAfterVisualLoss = false
         event("revoke", "reason=stop")
         admission.revoke(); gateEpoch = null; observation = null; neutralPending = motionAttempted
         bootstrapBarrierNs = null
@@ -401,6 +410,7 @@ internal class FollowSession private constructor(
                     timestamp >= observed.captureNs && timestamp - observed.captureNs < 250_000_000L &&
                     timestamp >= observed.confirmationNs && timestamp - observed.confirmationNs < 1_000_000_000L
             } ?: return
+            hardRevoked = false
             event("admission", "source=${observed.context.source} epoch=${decision.epoch}")
             speed = decision.speedTenths
             pitchSpeed = decision.pitchSpeedTenths
@@ -425,11 +435,12 @@ internal class FollowSession private constructor(
             val can = transport ?: SlcanDjiRsTransport(serial ?: TracedSerial(serialFactory()).also { serial = it }, ClassicStreamProfile(settings.bitrate, settings.txId, settings.rxId), settings.ioTimeoutNs, nowNs).also {
                 it.open(); transport = it
             }
-            val reply = DjiRsSpeedExchange(can, nowNs).takeover(seq, speed, 0, pitchSpeed, false, nowNs() + settings.ioTimeoutNs) {
+            fun checkActive() {
                 synchronized(lock) {
                     val now = nowNs()
                     val practicalIssue = if (practical != null) practicalCheck(committedObservation.context.source, committedObservation.captureNs, now) else null
-                    if (closed || fault || gateEpoch != ticket.epoch || lossRevision != committedLossRevision ||
+                    val completingVisualLoss = firstOutCommitted && finishAfterVisualLoss && !hardRevoked
+                    if (closed || fault || (!completingVisualLoss && (gateEpoch != ticket.epoch || lossRevision != committedLossRevision)) ||
                         context != committedObservation.context ||
                         practicalIssue != null ||
                         (practical == null && (physical || simulationProfile != null) && (currentApplicability(committedObservation.captureNs) != committedSnapshot ||
@@ -444,7 +455,16 @@ internal class FollowSession private constructor(
                     }
                 }
             }
-            synchronized(lock) {
+            val reply = DjiRsSpeedExchange(can, nowNs).takeover(seq, speed, 0, pitchSpeed, false,
+                nowNs() + settings.ioTimeoutNs, beforeFirstOut = {
+                    synchronized(lock) {
+                        checkActive()
+                        firstOutCommitted = true
+                    }
+                }, checkActive = ::checkActive)
+            val finishWithZero = synchronized(lock) {
+                firstOutCommitted = false
+                finishAfterVisualLoss = false
                 if (reply == DjiRsSpeedReply.Accepted) {
                     event("ack", "sequence=$seq")
                     event("tx_result", "sequence=$seq result=accepted")
@@ -456,6 +476,11 @@ internal class FollowSession private constructor(
                     fault = true; channelUncertain = true; primaryFailure = IllegalStateException("DJI rejected or invalidated speed command")
                     decision = controller.transportFault(); gateEpoch = null
                 }
+                neutralPending && reply == DjiRsSpeedReply.Accepted
+            }
+            if (finishWithZero) {
+                sendNeutral()
+                return
             }
             val yawSeq = synchronized(lock) {
                 val now = nowNs()
@@ -482,12 +507,14 @@ internal class FollowSession private constructor(
             // The transport wraps cancellation after any submitted fragment. A bare revocation
             // therefore means no fragment of this request was attempted on a clean channel.
             synchronized(lock) {
+                firstOutCommitted = false; finishAfterVisualLoss = false
                 admission.finish(ticket, FollowAdmission.Outcome.REJECTED)
                 event("tx_result", "sequence=$activeSequence result=revoked_before_out")
             }
         } catch (error: Exception) {
             event("tx_uncertain", "sequence=$activeSequence error=${error.javaClass.simpleName}")
             synchronized(lock) {
+                firstOutCommitted = false; finishAfterVisualLoss = false
                 admission.finish(ticket, FollowAdmission.Outcome.UNCERTAIN)
                 fault = true; channelUncertain = true; if (primaryFailure == null) primaryFailure = error
                 decision = controller.transportFault(); gateEpoch = null
@@ -578,6 +605,7 @@ internal class FollowSession private constructor(
             synchronized(lock) {
                 if (reply == DjiRsSpeedReply.Accepted) {
                     val ackTime=nowNs();event("zero_ack", "sequence=${pair.second}"); neutralPending = false; motionAttempted = false; acceptedExchanges++
+                    visualZeroBarrierNs = maxOf(visualZeroBarrierNs, ackTime)
                     search?.let { c ->
                         c.zeroAcknowledged(ackTime)
                         if(c.handoff) { searchBarrierNs=ackTime;searchDriving=false;event("search_handoff", "reason=zero_ack barrier_ns=$ackTime") }
@@ -593,7 +621,7 @@ internal class FollowSession private constructor(
     override fun close() {
         synchronized(lock) {
             if (closed) return
-            closed = true; scheduledCycle?.cancel(false); clearPose(); admission.revoke(); gateEpoch = null; observation = null; neutralPending = motionAttempted
+            closed = true; hardRevoked = true; finishAfterVisualLoss = false; scheduledCycle?.cancel(false); clearPose(); admission.revoke(); gateEpoch = null; observation = null; neutralPending = motionAttempted
             decision = controller.stop()
         }
         executor.execute {

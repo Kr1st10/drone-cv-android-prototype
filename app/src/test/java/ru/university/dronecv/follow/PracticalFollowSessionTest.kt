@@ -56,6 +56,20 @@ class PracticalFollowSessionTest {
         }
         fun close() { session.close(); runCatching { session.closeCompletion.get(2, TimeUnit.SECONDS) } }
     }
+    @Test fun visualLossDoesNotOverrideImuFaultAfterFirstFragment() {
+        val f = Fixture()
+        try {
+            val before = f.serial.fragments
+            f.serial.onTrace = { phase, fragment -> if (phase == "write" && fragment == 1) {
+                f.serial.onTrace = null
+                f.session.invalidate(1, visualLoss = true)
+                f.reason = "sample_stale"
+            } }
+            f.session.runTestCycle()
+            assertEquals(FollowState.FAULT, f.session.current().state)
+            assertEquals(before + 1, f.serial.fragments)
+        } finally { f.close() }
+    }
     @Test fun healthySampleUpdatesDuringFragmentsDoNotRevoke() {
         val f = Fixture()
         try {
@@ -124,6 +138,21 @@ class PracticalFollowSessionTest {
             session.observe(FollowObservation(ctx,epoch,1,clock.get(),clock.get(),true,true,true,.5),0)
             session.runTestCycle(); session.stop(); session.runTestCycle()
             assertEquals(0,serial.packets); assertNull(serial.lastSpeedPacket)
+        } finally { session.close(); session.closeCompletion.get(2,TimeUnit.SECONDS) }
+    }
+
+    @Test fun mismatchedGeometryCannotAdmitAnyPacketAndKeepsReason() {
+        val clock=AtomicLong(1_000_000_000); val serial=SimulatedFollowSerial()
+        val profile=FollowProfile("practical:test","1x","recording:test",1.0,1.0,1.0,10.0,0.01,0.02)
+        val config=FollowTransportConfig(500_000,0x321,0x322,50,80_000_000,1_000_000_000,80_000_000)
+        val session=FollowSession.practical(clock::get,{serial},PracticalFollowAuthorization(profile,config){ _,_,_ -> null },manualCycles=true)
+        try {
+            val ctx=FollowContext(1,2,3,"5x"); val start=session.start(profile,ctx)
+            assertEquals(FollowState.STOPPED,start.state)
+            assertEquals(FollowReason.CONTEXT_CHANGED,start.reason)
+            session.observe(FollowObservation(ctx,start.epoch,1,clock.get(),clock.get(),true,true,true,.5),0)
+            repeat(3) { session.runTestCycle() }
+            assertEquals(0,serial.packets); assertEquals(0,serial.fragments)
         } finally { session.close(); session.closeCompletion.get(2,TimeUnit.SECONDS) }
     }
 

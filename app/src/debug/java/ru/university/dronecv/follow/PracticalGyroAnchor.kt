@@ -12,15 +12,21 @@ internal class PracticalGyroAnchor(
     private val maxRms: Double,
     private val maxBiasDifference: Double,
     private val minSamples: Int = 3,
+    private val movingStart: Boolean = false,
+    private val startupTravelRad: Double? = null,
+    private val startupMaxRateRadS: Double? = null,
 ) {
     private data class Sample(val time: Long, val value: GyroVector)
     private val window = ArrayDeque<Sample>()
     private var lastTimestampNs = 0L
     private var guard: PracticalGyroGuard? = null
     private var failure: String? = null
+    private var movingSamples = 0
     init {
         require(epoch > 0 && startedNs > 0 && windowNs > 0 && timeoutNs >= windowNs && minSamples >= 3 &&
-            maxRms.isFinite() && maxRms > 0 && maxBiasDifference.isFinite() && maxBiasDifference > 0)
+            maxRms.isFinite() && maxRms > 0 && maxBiasDifference.isFinite() && maxBiasDifference > 0 &&
+            (!movingStart || (startupTravelRad?.let { it.isFinite() && it > 0 } == true &&
+                startupMaxRateRadS?.let { it.isFinite() && it > 0 } == true)))
     }
     @Synchronized fun sample(time: Long, receive: Long, raw: GyroVector, accuracy: Int): PracticalGyroSnapshot {
         failure?.let { return bad(it) }
@@ -28,6 +34,14 @@ internal class PracticalGyroAnchor(
         if (guard == null && receive - startedNs > timeoutNs) return fail("anchor_timeout")
         if (guard == null && time < startedNs) return bad("anchor_pending")
         if (time < startedNs || receive - time > limits.maxReceiveDelayNs) return fail("invalid_sample")
+        if (movingStart) {
+            val active = guard ?: PracticalGyroGuard(limits, epoch, startedNs, startupTravelRad, startupMaxRateRadS).also { guard = it }
+            val result = active.sample(time, receive, raw)
+            if (!result.valid) return fail(result.reason ?: "gyro_invalid")
+            movingSamples++
+            if (movingSamples == minSamples) active.finishStartup()
+            return if (movingSamples < minSamples) bad("anchor_pending") else result
+        }
         guard?.let { return it.sample(time, receive, raw) }
         if (lastTimestampNs != 0L && (time <= lastTimestampNs || time - lastTimestampNs > limits.maxGapNs)) return fail("timestamp_gap")
         lastTimestampNs = time
@@ -56,7 +70,11 @@ internal class PracticalGyroAnchor(
 
     @Synchronized fun check(now: Long): PracticalGyroSnapshot {
         failure?.let { return bad(it) }
-        guard?.let { return it.check(now) }
+        guard?.let {
+            val result = it.check(now)
+            if (!result.valid) return fail(result.reason ?: "gyro_invalid")
+            return if (movingStart && movingSamples < minSamples) bad("anchor_pending") else result
+        }
         if (now < startedNs || now - startedNs > timeoutNs) return fail("anchor_timeout")
         return bad("anchor_pending")
     }

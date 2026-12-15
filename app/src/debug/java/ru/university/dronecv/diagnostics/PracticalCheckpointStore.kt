@@ -113,3 +113,38 @@ internal class AndroidPlanarCheckpoint(file: File) : CheckpointBackend<PlanarPra
             throw IOException("Не удалось удалить сохранённый профиль")
     }
 }
+
+/** Legacy remains intact until an explicitly requested reset. A corrupt bank never falls back. */
+internal class AndroidPlanarProfileBank(private val bankFile: File, private val legacyFile: File) : CheckpointBackend<List<PlanarPracticalProfileCandidate>> {
+    private val atomic = AtomicFile(bankFile)
+    override fun load(): List<PlanarPracticalProfileCandidate> {
+        if (!bankFile.exists() && !File(bankFile.path + ".bak").exists() && !File(bankFile.path + ".new").exists()) {
+            return AndroidPlanarCheckpoint(legacyFile).load()?.let(::listOf) ?: emptyList()
+        }
+        val bytes = atomic.openRead().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (out.size() + n > PlanarProfileBank.MAX_BYTES) throw IOException("Банк профилей больше допустимого")
+                out.write(buffer, 0, n)
+            }
+            out.toByteArray()
+        }
+        val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        return PlanarProfileBank.decode(text)
+    }
+    override fun save(value: List<PlanarPracticalProfileCandidate>) {
+        val bytes = PlanarProfileBank.encode(value).toByteArray(Charsets.UTF_8)
+        val stream = atomic.startWrite()
+        try { stream.write(bytes); atomic.finishWrite(stream) } catch (error: Throwable) { atomic.failWrite(stream); throw error }
+    }
+    override fun clear() {
+        atomic.delete()
+        AndroidPlanarCheckpoint(legacyFile).clear()
+        if (listOf(bankFile, File(bankFile.path + ".bak"), File(bankFile.path + ".new")).any { it.exists() })
+            throw IOException("Не удалось удалить банк профилей")
+    }
+}

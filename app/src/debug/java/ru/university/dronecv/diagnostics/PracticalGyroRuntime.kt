@@ -79,7 +79,8 @@ internal class PracticalGyroRuntime private constructor(context: Context, privat
         durationPolicy.durationNs(m.workspace.maxDurationNs), if (m.mode == PracticalGyroMode.TOTAL_ROTATION) maxRate else maxOf(rateError * 2, maxRate / 2),
         if (m.mode == PracticalGyroMode.TOTAL_ROTATION) null else anglePolicy.travelRad(remainingTravel / 2), m.mode)
     private val anchor = PracticalGyroAnchor(limits, epoch, SystemClock.elapsedRealtimeNanos(), 300_000_000,
-        3_000_000_000, maxOf(0.001, m.quietRms * 3), maxOf(0.002, m.quietRms * 3))
+        3_000_000_000, maxOf(0.001, m.quietRms * 3), maxOf(0.002, m.quietRms * 3),
+        movingStart = true, startupTravelRad = remainingTravel, startupMaxRateRadS = m.observedMaxRate)
 
     fun start(): String? {
         if (closed.get() || !started.compareAndSet(false, true)) return "gyro_already_started_or_closed"

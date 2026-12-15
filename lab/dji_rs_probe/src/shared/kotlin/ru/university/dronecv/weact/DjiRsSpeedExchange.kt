@@ -12,16 +12,17 @@ internal class DjiRsSpeedExchange(
     private val nowNs: () -> Long = System::nanoTime,
 ) {
     /** [deadline] is in the same monotonic clock domain as the transport. */
-    fun takeover(sequence: Int, yaw: Int, roll: Int, pitch: Int, ignoreFocalLength: Boolean, deadline: Long, checkActive: () -> Unit = {}): DjiRsSpeedReply =
-        exchange(DjiRsSpeedCodec.encodeTakeover(sequence, yaw, roll, pitch, ignoreFocalLength), sequence, deadline, checkActive)
+    fun takeover(sequence: Int, yaw: Int, roll: Int, pitch: Int, ignoreFocalLength: Boolean, deadline: Long,
+                 beforeFirstOut: () -> Unit = {}, checkActive: () -> Unit = {}): DjiRsSpeedReply =
+        exchange(DjiRsSpeedCodec.encodeTakeover(sequence, yaw, roll, pitch, ignoreFocalLength), sequence, deadline, checkActive, beforeFirstOut)
 
     fun release(sequence: Int, deadline: Long): DjiRsSpeedReply =
         exchange(DjiRsSpeedCodec.encodeRelease(sequence), sequence, deadline)
 
-    private fun exchange(packet: ByteArray, sequence: Int, deadline: Long, checkActive: () -> Unit = {}): DjiRsSpeedReply {
+    private fun exchange(packet: ByteArray, sequence: Int, deadline: Long, checkActive: () -> Unit = {}, beforeFirstOut: () -> Unit = {}): DjiRsSpeedReply {
         transport.prepareReceiveUntil(deadline)
         checkActive()
-        transport.writeUntil(packet, deadline, checkActive)
+        transport.writeUntil(packet, deadline, checkActive, beforeFirstOut)
         try {
             while (true) {
                 val remaining = deadline - nowNs()

@@ -57,6 +57,7 @@ android {
         versionCode = 7
         versionName = "0.5.2"
 
+        buildConfigField("boolean", "DEMO_MODE", "false")
         buildConfigField("boolean", "QNN_PILOT", "false")
         buildConfigField("boolean", "QNN_CAMERA", "false")
         buildConfigField("boolean", "QNN_CAMERA_LK", "false")
@@ -86,10 +87,14 @@ android {
     }
 
     buildTypes {
-        debug { buildConfigField("String", "ONE_TURN_TOKEN", "\"$localOneTurnToken\"") }
+        debug {
+            buildConfigField("String", "ONE_TURN_TOKEN", "\"$localOneTurnToken\"")
+            buildConfigField("boolean", "DEMO_MODE", (providers.gradleProperty("demoMode").orNull == "true").toString())
+        }
         if (qnnPilot) create("qnn") {
             initWith(getByName("debug"))
             matchingFallbacks += "debug"
+            buildConfigField("boolean", "DEMO_MODE", "false")
             applicationIdSuffix = ".qnn"
             versionNameSuffix = "-qnn-r5"
             buildConfigField("boolean", "QNN_PILOT", "true")
@@ -98,6 +103,7 @@ android {
             create(variant) {
                 initWith(getByName("debug"))
                 matchingFallbacks += "debug"
+                buildConfigField("boolean", "DEMO_MODE", "false")
                 val dji = variant == djiCameraVariant
                 val trackingPilot = variant != "qnnCamera"
                 val suffix = when {

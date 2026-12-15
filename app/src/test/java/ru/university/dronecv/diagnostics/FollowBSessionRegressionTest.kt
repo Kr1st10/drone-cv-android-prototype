@@ -114,7 +114,8 @@ class FollowBSessionRegressionTest {
         val serial = SimulatedFollowSerial()
         val session = FollowSession.simulated(clock::get, serial, manualCycles = true)
         val adapter = FollowBAdapter(2, clock::get, { session.start(profile, it) },
-            { value, revision -> session.observe(value, revision) }, { session.invalidate(it) })
+            { value, revision -> session.observe(value, revision) }, { session.invalidate(it) },
+            captureAfterNs = session::followCaptureBarrierNs, visualLoss = { session.invalidate(it, visualLoss = true) })
         withCleanup(session) {
             val confirmation = clock.get()
             adapter.accept(frame(1, 150.0, confirmation))
@@ -144,12 +145,20 @@ class FollowBSessionRegressionTest {
             clock.incrementAndGet()
             adapter.accept(frame(12, 50.0, confirmation))
             assertEquals(FollowState.STOPPED, session.current().state)
-            val newConfirmation = clock.incrementAndGet()
-            adapter.accept(frame(13, 50.0, newConfirmation))
-            clock.addAndGet(100_000_000)
-            adapter.accept(frame(14, 50.0, newConfirmation))
+            val prematureConfirmation = clock.incrementAndGet()
+            adapter.accept(frame(13, 50.0, prematureConfirmation))
+            assertEquals(FollowState.STOPPED, session.current().state)
             session.runTestCycle()
             waitFor { session.acceptedExchanges() > beforeExpiry && yaw(serial) == 0 }
+            val zeroBarrier = session.followCaptureBarrierNs()
+            clock.incrementAndGet()
+            adapter.accept(frame(14, 50.0, prematureConfirmation))
+            assertEquals(FollowState.STOPPED, session.current().state)
+            val newConfirmation = clock.incrementAndGet()
+            assertTrue(newConfirmation > zeroBarrier)
+            adapter.accept(frame(15, 50.0, newConfirmation))
+            clock.addAndGet(100_000_000)
+            adapter.accept(frame(16, 50.0, newConfirmation))
             session.runTestCycle()
             waitFor { (yaw(serial) ?: 0) > 0 }
 

@@ -91,7 +91,7 @@ class BenchRecordingCheckpointInstrumentedTest {
         val yawBytes = yaw.readBytes(); val planarBytes = planar.readBytes()
         val first = model(dir)
         try {
-            await { first.practical.value.planarApplied }
+            await { first.practical.value.planarBankCount == 1 }
             val selected = first.practical.value.appliedPlanarCandidate
             instrumentation.runOnMainSync { first.startBenchRecording(null) }
             assertFalse(first.benchRecording.value.running)
@@ -109,11 +109,30 @@ class BenchRecordingCheckpointInstrumentedTest {
             } finally { fixture.controller.close() }
             val restarted = model(dir)
             try {
-                await { restarted.practical.value.planarApplied }
+                await { restarted.practical.value.planarBankCount == 1 }
                 assertEquals(selected, restarted.practical.value.appliedPlanarCandidate)
                 assertArrayEquals(yawBytes, yaw.readBytes()); assertArrayEquals(planarBytes, planar.readBytes())
             } finally { restarted.viewModelScope.cancel() }
         } finally { first.viewModelScope.cancel(); dir.deleteRecursively() }
+    }
+
+    @Test fun legacyBankMigrationAndCorruptBankFailClosed() {
+        val dir = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "bank-").toFile()
+        try {
+            val legacy = File(dir, "legacy.json")
+            val file = File(dir, "bank.json")
+            val bank = AndroidPlanarProfileBank(file, legacy)
+            val one = planarCandidate()
+            AndroidPlanarCheckpoint(legacy).save(one)
+            assertEquals(listOf(one), bank.load())
+            val measurement = one.measurement.copy(recordingId = "five", geometry = one.measurement.geometry.copy(
+                result = one.measurement.geometry.result.copy(zoom = 5f, physicalId = "five")))
+            val five = checkNotNull(validatePlanarPracticalProfile(measurement, one.workspace, true).profile)
+            bank.save(PlanarProfileBank.upsert(checkNotNull(bank.load()), five))
+            assertEquals(listOf(one, five), AndroidPlanarProfileBank(file, legacy).load())
+            file.writeText("corrupt")
+            try { bank.load(); fail("corrupt bank fell back to legacy") } catch (_: Exception) { }
+        } finally { dir.deleteRecursively() }
     }
 
     private fun flushRestores(worker: Queue) {
@@ -133,13 +152,41 @@ class BenchRecordingCheckpointInstrumentedTest {
             instrumentation.runOnMainSync { first.startBenchRecording(null) }
             assertFalse(first.benchRecording.value.running)
             flushRestores(worker)
-            assertTrue(first.practical.value.planarApplied)
-            assertEquals(planarCandidate(), first.practical.value.appliedPlanarCandidate)
+            assertEquals(1, first.practical.value.planarBankCount)
+            assertFalse(first.practical.value.planarApplied)
+            assertNull(first.practical.value.appliedPlanarCandidate)
             assertArrayEquals(yawBytes, yaw.readBytes()); assertArrayEquals(planarBytes, planar.readBytes())
         } finally { first.viewModelScope.cancel(); dir.deleteRecursively() }
     }
 
-    @Test fun successfulStartClearsBothAndCannotReviveDelayedRestore() {
+    @Test fun pendingEvaluationSurvivesDelayedBankRestoreWithoutYawFallback() {
+        val dir = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "bench-evaluation-").toFile()
+        checkpoints(dir)
+        val worker = Queue()
+        val first = model(dir, worker)
+        val fixture = TurnFramingInstrumentedTest.Fixture()
+        try {
+            instrumentation.runOnMainSync {
+                fixture.now = SystemClock.elapsedRealtimeNanos(); fixture.publish()
+                first.startBenchRecording(fixture.controller)
+                first.finishBenchRecording(force = true)
+                first.evaluatePlanar(true, 15.0, 5.0)
+                assertTrue(first.practical.value.evaluating)
+                worker.drain()
+                assertTrue(first.practical.value.evaluating)
+                assertEquals(1, first.practical.value.planarBankCount)
+                assertFalse(first.practical.value.applied)
+            }
+            await { !first.practical.value.evaluating }
+            assertFalse(first.practical.value.applied)
+            assertNull(first.practical.value.appliedPlanarCandidate)
+        } finally {
+            instrumentation.runOnMainSync { fixture.controller.close() }
+            first.viewModelScope.cancel(); dir.deleteRecursively()
+        }
+    }
+
+    @Test fun successfulStartPreservesBankAndDoesNotApplyDelayedRestore() {
         val dir = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "bench-checkpoint-").toFile()
         val (yaw, planar) = checkpoints(dir)
         val worker = Queue()
@@ -154,11 +201,12 @@ class BenchRecordingCheckpointInstrumentedTest {
             worker.drain()
             instrumentation.waitForIdleSync()
             assertFalse(first.practical.value.applied)
-            assertFalse(yaw.exists()); assertFalse(planar.exists())
+            assertFalse(yaw.exists()); assertTrue(planar.exists())
             val restartWorker = Queue()
             val restarted = model(dir, restartWorker)
             try {
                 flushRestores(restartWorker)
+                assertEquals(1, restarted.practical.value.planarBankCount)
                 assertFalse(restarted.practical.value.applied)
                 assertNull(restarted.practical.value.candidate)
                 assertNull(restarted.practical.value.appliedPlanarCandidate)

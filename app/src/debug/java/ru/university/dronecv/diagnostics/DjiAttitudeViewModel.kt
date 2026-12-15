@@ -108,7 +108,7 @@ internal data class BenchRecordingUi(val running: Boolean = false, val snapshot:
 internal data class PracticalUi(val evaluating: Boolean = false, val candidate: PracticalProfileCandidate? = null,
     val applied: Boolean = false, val status: String? = null,
     val planarCandidate: PlanarPracticalProfileCandidate? = null, val planarApplied: Boolean = false,
-    val appliedPlanarCandidate: PlanarPracticalProfileCandidate? = null)
+    val appliedPlanarCandidate: PlanarPracticalProfileCandidate? = null, val planarBankCount: Int = 0)
 
 internal fun PracticalUi.invalidateAssessment(): PracticalUi = copy(evaluating = false, planarCandidate = null,
     candidate = if (applied) candidate else null, status = "Параметры изменились; оцените запись заново")
@@ -178,8 +178,15 @@ internal class DjiAttitudeViewModel(
     private val checkpoint = CheckpointCoordinator(
         AndroidPracticalCheckpoint(java.io.File(checkpointDirectory, "practical-follow-profile.json")),
         checkpointWorker, java.util.concurrent.Executor { task -> viewModelScope.launch(Dispatchers.Main.immediate) { task.run() } })
+    private var planarProfiles: List<PlanarPracticalProfileCandidate> = emptyList()
+    private var planarBankReady = false
+    private var planarBankFailed = false
+    private var planarBankSaving = false
+    private var planarAuto = false
+    private var preferPlanarBank = true
     private val planarCheckpoint = CheckpointCoordinator(
-        AndroidPlanarCheckpoint(java.io.File(checkpointDirectory, "practical-follow-profile-2d.json")),
+        AndroidPlanarProfileBank(java.io.File(checkpointDirectory, "practical-follow-profile-bank.json"),
+            java.io.File(checkpointDirectory, "practical-follow-profile-2d.json")),
         checkpointWorker, java.util.concurrent.Executor { task -> viewModelScope.launch(Dispatchers.Main.immediate) { task.run() } })
     init {
         viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -192,17 +199,26 @@ internal class DjiAttitudeViewModel(
                     showPracticalSelection(candidate)
                 }
             }, onFailure = { if (practicalRevision == 0L) mutablePractical.value = PracticalUi(status = "Не удалось восстановить практический профиль: ${it.message}") })
-            if (practicalRevision != 0L) return@load
-            val revision = practicalRevision
-            planarCheckpoint.load { planar ->
-                if (practicalRevision != revision || followSession != null) return@load
-                planar.fold(onSuccess = { candidate -> if (candidate != null) {
-                    practicalRevision++
-                    mutablePractical.update { it.copy(planarCandidate = candidate, appliedPlanarCandidate = candidate, planarApplied = true, applied = true,
-                        status = "Сохранённый профиль 2D восстановлен") }
-                    mutableFollow.update { it.copy(profileName = candidate.control.id, profileIssues = listOf("Проверки выполнятся при запуске FOLLOW")) }
-                } }, onFailure = { error -> mutablePractical.update { it.copy(status = "Профиль 2D не восстановлен; сохранён прежний выбор: ${error.message}") } })
-            }
+        }
+        val planarRestoreRevision = practicalRevision
+        planarCheckpoint.load { planar ->
+            planar.fold(onSuccess = { profiles ->
+                planarProfiles = profiles.orEmpty()
+                planarBankReady = true
+                if (preferPlanarBank && planarProfiles.isNotEmpty() && followSession == null) {
+                    planarAuto = true
+                    if (practicalRevision == planarRestoreRevision) {
+                        practicalRevision++
+                        mutablePractical.update { it.copy(applied = false, planarApplied = false, appliedPlanarCandidate = null,
+                            status = "Профили 2D восстановлены; ожидается свежая геометрия камеры") }
+                    }
+                }
+                mutablePractical.update { it.copy(planarBankCount = planarProfiles.size) }
+            }, onFailure = { error ->
+                planarBankReady = true; planarBankFailed = true; planarAuto = true
+                mutablePractical.update { it.copy(applied = false, planarApplied = false, appliedPlanarCandidate = null,
+                    status = "Банк профилей 2D не восстановлен: ${error.message}") }
+            })
         }
     }
     private var practicalRuntime: PracticalGyroRuntime? = null
@@ -307,10 +323,10 @@ internal class DjiAttitudeViewModel(
     }
 
     @MainThread fun applyPractical() {
-        if (followSession != null || mutablePractical.value.candidate == null) return
+        if (followSession != null || !planarBankReady || planarBankFailed || planarBankSaving || mutablePractical.value.candidate == null) return
         practicalRevision++
         val candidate = checkNotNull(mutablePractical.value.candidate)
-        planarCheckpoint.clear()
+        planarAuto = false; preferPlanarBank = false
         mutablePractical.update { it.copy(applied = true, planarApplied = false, appliedPlanarCandidate = null, status = "Кандидат выбран; сохраняем профиль…") }
         showPracticalSelection(candidate)
         val expected = practicalRevision
@@ -348,14 +364,27 @@ internal class DjiAttitudeViewModel(
         }
     }
     @MainThread fun applyPlanar() {
-        if (followSession != null) return
+        if (followSession != null || !planarBankReady || planarBankFailed || planarBankSaving) return
         val candidate = mutablePractical.value.planarCandidate ?: return
+        val updated = try { PlanarProfileBank.upsert(planarProfiles, candidate) } catch (_: IllegalArgumentException) {
+            mutablePractical.update { it.copy(status = "Банк 2D заполнен или профиль неоднозначен") }; return
+        }
         practicalRevision++
-        mutablePractical.update { it.copy(applied = true, planarApplied = true, appliedPlanarCandidate = candidate, status = "Профиль 2D выбран; сохраняем…") }
-        mutableFollow.update { it.copy(profileName = candidate.control.id, profileIssues = listOf("Проверки выполнятся при запуске FOLLOW")) }
+        planarBankSaving = true
+        mutablePractical.update { it.copy(status = "Сохраняем профиль 2D…") }
         val expected = practicalRevision
-        planarCheckpoint.save(candidate) { result -> if (practicalRevision == expected) mutablePractical.update { it.copy(status = result.fold(
-            onSuccess = { "Профиль 2D выбран и сохранён" }, onFailure = { error -> "Профиль 2D выбран в памяти, но не сохранён: ${error.message}" })) } }
+        planarCheckpoint.save(updated) { result ->
+            planarBankSaving = false
+            result.fold(onSuccess = {
+                planarProfiles = updated
+                if (practicalRevision == expected) {
+                    planarAuto = true; preferPlanarBank = true
+                    mutablePractical.update { it.copy(applied = false, planarApplied = false, appliedPlanarCandidate = null) }
+                }
+                mutablePractical.update { it.copy(planarBankCount = updated.size,
+                    status = if (practicalRevision == expected) "Профиль 2D сохранён; ожидается свежая геометрия" else it.status) }
+            }, onFailure = { error -> if (practicalRevision == expected) mutablePractical.update { it.copy(status = "Профиль 2D не сохранён: ${error.message}") } })
+        }
     }
 
     private fun showPracticalSelection(candidate: PracticalProfileCandidate) {
@@ -368,7 +397,6 @@ internal class DjiAttitudeViewModel(
     }
     private fun clearSavedPractical() {
         val expected = practicalRevision
-        planarCheckpoint.clear()
         checkpoint.clear { result -> result.exceptionOrNull()?.let { error ->
             if (practicalRevision == expected) mutablePractical.update { it.copy(status = "Не удалось удалить сохранённый профиль: ${error.message}") }
         } }
@@ -474,7 +502,9 @@ internal class DjiAttitudeViewModel(
 
     @MainThread
     fun beginFollowProfileImport(): Long? {
+        if (!planarBankReady || planarBankFailed || planarBankSaving) return null
         practicalRevision++
+        planarAuto = false; preferPlanarBank = false
         mutablePractical.update { it.copy(applied = false) }
         clearSavedPractical()
         if (followSession != null) stopFollow("Профиль изменён")
@@ -529,12 +559,38 @@ internal class DjiAttitudeViewModel(
         }
     }
 
+    /** Called on main from the camera screen; never starts a session or opens transport. */
+    @MainThread fun refreshPlanarSelection(controller: LiveController<*>) {
+        if (!planarBankReady || planarBankFailed || !planarAuto || planarBankSaving || benchRecorder != null || benchPulse != null || mutablePractical.value.evaluating) return
+        val frame = controller.currentCenteringExposure(nowNs())
+        val next = PlanarProfileBank.select(planarProfiles, frame)
+        val current = mutablePractical.value.appliedPlanarCandidate.takeIf { mutablePractical.value.planarApplied }
+        if (followSession != null) {
+            if (frame != null && next?.control?.id != current?.control?.id) stopFollow("Геометрия камеры изменилась; сеанс остановлен")
+            return
+        }
+        if (next?.control?.id == current?.control?.id && mutablePractical.value.applied == (next != null)) return
+        practicalRevision++
+        mutablePractical.update { it.copy(applied = next != null, planarApplied = next != null, appliedPlanarCandidate = next,
+            planarBankCount = planarProfiles.size,
+            status = if (frame == null) "Ожидается свежая геометрия камеры" else if (next == null) "Нет профиля 2D для геометрии камеры" else "Профиль 2D выбран по геометрии камеры") }
+        mutableFollow.update { it.copy(profileName = next?.control?.id,
+            profileIssues = if (frame == null) listOf("Ожидается свежий кадр камеры") else if (next == null) listOf("Нет профиля 2D для геометрии камеры") else emptyList()) }
+    }
+
     @MainThread
     fun startFollow(controller: LiveController<*>, practicalConfirmed: Boolean = false,
         durationPolicy: FollowDurationPolicy = FollowDurationPolicy.PROFILE_LIMIT,
         anglePolicy: FollowAnglePolicy = FollowAnglePolicy.PROFILE_LIMIT,
         fasterResponse: Boolean = false, searchRequest: SearchRequest? = null) {
         if (activeAttempt != null || centeringJob != null || followSession != null || benchRecorder != null || benchPulse != null) return
+        if (!planarBankReady || planarBankSaving || planarBankFailed) {
+            mutableFollow.update { it.copy(status = "Банк профилей 2D недоступен или загружается") }; return
+        }
+        refreshPlanarSelection(controller)
+        if (planarAuto && (!mutablePractical.value.planarApplied || mutablePractical.value.appliedPlanarCandidate == null)) {
+            mutableFollow.update { it.copy(status = "Нет профиля 2D для свежей геометрии камеры") }; return
+        }
         if (mutablePractical.value.applied &&
             (!launchSettingsStore.state.loaded || launchSettingsStore.state.profileId != selectedPracticalId())) {
             mutableFollow.update { it.copy(status = "Настройки профиля ещё загружаются") }; return
@@ -652,8 +708,9 @@ internal class DjiAttitudeViewModel(
             }
             mutableFollow.update { if (it.stopping) it else it.copy(status = status) }
         }
+        val geometryStopped = java.util.concurrent.atomic.AtomicBoolean(false)
         val adapter = FollowBAdapter(selected.id, nowNs,
-            start = { if (changed()) session.current() else session.start(sessionControl ?: followProfile?.profile, it) },
+            start = { if (changed() || geometryStopped.get()) session.current() else session.start(sessionControl ?: followProfile?.profile, it) },
             observe = { value, revision ->
                 latestCapture.set(value.captureNs)
                 session.observe(value, revision)
@@ -661,6 +718,7 @@ internal class DjiAttitudeViewModel(
                 followStatus("Цель B наблюдается$profileNotice")
             },
             invalidate = { revision ->
+                latestCapture.set(0L)
                 session.invalidate(revision)
                 followStatus("Цель B потеряна; ожидание новой подтверждённой рамки$profileNotice")
             },
@@ -671,7 +729,15 @@ internal class DjiAttitudeViewModel(
                 } else profileLease.snapshot(selected.id, capture)?.takeIf {
                     it.source == selected.id && it.captureNs == capture
                 }?.installation?.geometryKey()
-            }, captureAfterNs = session::followCaptureBarrierNs)
+            }, captureAfterNs = session::followCaptureBarrierNs,
+            visualLoss = { latestCapture.set(0L); session.invalidate(it, visualLoss = true) },
+            candidateCapture = { latestCapture.set(it) },
+            onGeometryChange = {
+                geometryStopped.set(true)
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (followSession === session) stopFollow("Геометрия камеры изменилась; сеанс остановлен")
+                }
+            })
         val subscription = controller.observePhysicalCentering(
             yolo = {}, lk = { signal ->
                 if (searchRequest != null && signal?.kind == TrackingSampleKind.FRAME) {
@@ -703,7 +769,7 @@ internal class DjiAttitudeViewModel(
                 }
             },
             onInvalidated = {
-                adapter.lost()
+                adapter.lost(hard = true)
                 viewModelScope.launch { if (followSession === session) stopFollow("Камера остановлена или изменился источник") }
             })
         if (subscription == null || subscription.first != selected) {
@@ -721,7 +787,7 @@ internal class DjiAttitudeViewModel(
                 }) break
                 if (changed() && !profileChangeRevoked) {
                     profileChangeRevoked = true
-                    controller.withSimulationSource(selected) { adapter.lost() }
+                    controller.withSimulationSource(selected) { adapter.lost(hard = true) }
                 }
                 updateProfileUi()
                 if (searchRequest != null) {
@@ -1529,13 +1595,20 @@ private fun readDjiYaw(
 }
 
 private fun practicalReasonText(reason: String): String = when (reason) {
-    "anchor_pending" -> "ожидается неподвижность (anchor_pending)"
+    "anchor_pending" -> "ожидаются корректные данные IMU (anchor_pending)"
     "anchor_not_quiet" -> "установка движется (anchor_not_quiet)"
-    "anchor_timeout" -> "не удалось дождаться неподвижности за 3 с (anchor_timeout)"
+    "anchor_timeout" -> "не удалось получить данные IMU за 3 с (anchor_timeout)"
     else -> reason
 }
 
-private fun sessionPracticalIssue(runtime: PracticalGyroRuntime?, source: Long, capture: Long, now: Long): List<String> {
-    if (runtime == null || capture <= 0) return listOf("Подготовка: уберите руки, ждём неподвижность и кадр (до 3 с)")
-    return runtime.check(source, capture, now)?.let { listOf(if (it == "anchor_pending") "Подготовка: уберите руки, ждём неподвижность (до 3 с)" else it) } ?: emptyList()
+private fun sessionPracticalIssue(runtime: PracticalGyroRuntime?, source: Long, capture: Long, now: Long): List<String> =
+    practicalStartupIssues(capture, now) { runtime?.check(source, capture, now) ?: if (runtime == null) "gyro_unavailable" else null }
+
+internal fun practicalStartupIssues(capture: Long, now: Long, check: () -> String?): List<String> {
+    if (capture <= 0 || now < capture || now - capture >= 250_000_000L) return listOf("Ожидается свежий кадр камеры")
+    return check()?.let { listOf(when (it) {
+        "anchor_pending" -> "Ожидаются корректные данные IMU"
+        "geometry_changed" -> "Геометрия профиля не подходит текущей камере или zoom"
+        else -> it
+    }) } ?: emptyList()
 }

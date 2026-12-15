@@ -51,8 +51,46 @@ class FollowBAdapterTest {
         adapter.accept(frame(2))
         now = t + 20_000_000
         adapter.accept(frame(15, yolo = t + 11_000_000))
-        assertEquals(listOf("start:camera-a-crop-zoom-1", "frame", "loss",
-            "start:camera-a-crop-zoom-2", "frame"), events)
+        assertEquals(listOf("start:camera-a-crop-zoom-1", "frame", "loss"), events)
+    }
+
+
+    @Test fun zoomChangeAfterSoftLossPermanentlyRevokesSession() {
+        var geometry = "one"
+        val events = mutableListOf<String>()
+        val adapter = FollowBAdapter(2, { t + 20_000_000 },
+            { events += "start"; FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+            { _, _ -> events += "frame" }, { events += "hard" }, { geometry },
+            visualLoss = { events += "soft" }, onGeometryChange = { events += "stop" })
+        adapter.accept(frame())
+        adapter.accept(null)
+        geometry = "five"
+        adapter.accept(frame(2))
+        geometry = "one"
+        adapter.accept(frame(3))
+        assertEquals(listOf("start", "frame", "soft", "hard", "stop"), events)
+    }
+
+    @Test fun sourceOrGenerationChangeAfterLossEndsSessionWhileSameContextCanReacquire() {
+        for (changed in listOf(false, true)) {
+            for (sourceChanged in listOf(false, true)) {
+                var now = t + 10_000_000
+                val events = mutableListOf<String>()
+                val adapter = FollowBAdapter(2, { now },
+                    { events += "start"; FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+                    { _, _ -> events += "frame" }, { events += "hard" }, { "geometry" },
+                    visualLoss = { events += "soft" }, onGeometryChange = { events += "stop" })
+                adapter.accept(frame()); adapter.accept(null)
+                now = t + 20_000_000
+                val next = frame(15, yolo = t + 11_000_000).let { f ->
+                    if (!changed) f else f.copy(observation = f.observation.copy(
+                        key = if (sourceChanged) FrameKey(1, 3, 15) else FrameKey(2, 2, 15)))
+                }
+                adapter.accept(next)
+                assertEquals(if (changed) listOf("start", "frame", "soft", "hard", "stop")
+                    else listOf("start", "frame", "soft", "start", "frame"), events)
+            }
+        }
     }
 
     @Test fun unsynchronizedClockNeverPublishesFrame() {
@@ -79,6 +117,38 @@ class FollowBAdapterTest {
         adapter.accept(ambiguous)
         assertEquals(listOf("frame:$t", "frame:$t", "loss:1"), events)
     }
+    @Test fun visualLossIsSeparatedFromHardContextOrTimingChanges() {
+        fun classify(next: TrackingSignal?, changeGeometry: Boolean = false): List<String> {
+            var g = "geometry-a"
+            val events = mutableListOf<String>()
+            val adapter = FollowBAdapter(2, { t + 10_000_000 },
+                { FollowDecision(FollowState.ACQUIRE, FollowReason.WAITING, epoch = 5) },
+                { _, _ -> }, { events += "hard" }, { g }, visualLoss = { events += "soft" })
+            adapter.accept(frame())
+            if (changeGeometry) g = "geometry-b"
+            adapter.accept(next)
+            return events
+        }
+        val first = frame(2)
+        val empty = first.copy(observation = first.observation.copy(estimate = null))
+        val ambiguous = first.copy(observation = first.observation.copy(reason = "yolo_ambiguous_or_other_target"))
+        val wrongSource = first.copy(observation = first.observation.copy(key = FrameKey(1, 3, 2)))
+        val wrongGeneration = first.copy(observation = first.observation.copy(key = FrameKey(2, 2, 2)))
+        assertEquals(listOf("soft"), classify(null))
+        assertEquals(listOf("soft"), classify(empty))
+        assertEquals(listOf("soft"), classify(ambiguous))
+        assertEquals(listOf("hard"), classify(wrongSource))
+        assertEquals(listOf("hard"), classify(wrongGeneration))
+        assertEquals(listOf("hard"), classify(first, changeGeometry = true))
+        assertEquals(listOf("hard"), classify(frame(2, clock = CaptureTimebase.UNKNOWN)))
+        val invalidYolo = first.copy(observation = first.observation.copy(lastYoloStamp =
+            FrameStamp(t, CaptureTimebase.UNKNOWN, t)))
+        val futureYolo = first.copy(observation = first.observation.copy(lastYoloStamp =
+            FrameStamp(t + 3_000_000, CaptureTimebase.ELAPSED_REALTIME, t + 3_000_000)))
+        assertEquals(listOf("hard"), classify(invalidYolo))
+        assertEquals(listOf("hard"), classify(futureYolo))
+    }
+
     @Test fun sameObservationCarriesNormalizedVerticalError() {
         var received: Double? = null
         val adapter = FollowBAdapter(2, { t + 10_000_000 },
@@ -102,6 +172,27 @@ class FollowBAdapterTest {
         assertEquals(emptyList<String>(),events)
         adapter.accept(frame(13,yolo=t+11_000_000))
         assertEquals(listOf("start","frame"),events)
+    }
+
+    @Test fun rejectedGeometryStillPublishesOnlyFreshCandidateCaptureBeforeStart() {
+        val events=mutableListOf<String>()
+        val adapter=FollowBAdapter(2,{t+10_000_000},
+            { events += "start:${it.geometry}"; FollowDecision(FollowState.STOPPED,FollowReason.CONTEXT_CHANGED) },
+            { _,_ -> events += "observe" }, {}, { "5x" }, candidateCapture={ events += "capture:$it" })
+        adapter.accept(frame(clock=CaptureTimebase.UNKNOWN))
+        adapter.accept(frame().let { it.copy(observation=it.observation.copy(key=FrameKey(1,3,1))) })
+        assertEquals(emptyList<String>(), events)
+        adapter.accept(frame())
+        assertEquals(listOf("capture:${t+1_000_000}","start:5x"),events)
+    }
+
+    @Test fun startupMessageUsesFreshGeometryAndActualImuReason() {
+        val mismatch = practicalStartupIssues(t, t+10_000_000) { "geometry_changed" }
+        assertEquals(listOf("Геометрия профиля не подходит текущей камере или zoom"), mismatch)
+        assertEquals(listOf("Ожидаются корректные данные IMU"), practicalStartupIssues(t,t+10_000_000) { "anchor_pending" })
+        assertEquals(emptyList<String>(), practicalStartupIssues(t,t+10_000_000) { null })
+        assertEquals(listOf("Ожидается свежий кадр камеры"), practicalStartupIssues(t,t+250_000_000) { error("stale frame must not be checked") })
+        assertEquals(listOf("Ожидается свежий кадр камеры"), practicalStartupIssues(0,t) { error("no frame must not be checked") })
     }
 
 }

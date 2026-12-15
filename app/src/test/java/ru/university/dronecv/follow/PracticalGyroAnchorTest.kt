@@ -93,4 +93,71 @@ class PracticalGyroAnchorTest {
         assertEquals("anchor_timeout",a.sample(4_040_000_000,4_040_000_000,zero,3).reason)
     }
 
+    private fun fast(l: PracticalGyroLimits = limits, travel: Double = 0.3) =
+        PracticalGyroAnchor(l, 1, 1_000_000_000, 300_000_000, 3_000_000_000, 0.005, 0.005,
+            movingStart = true, startupTravelRad = travel, startupMaxRateRadS = 0.3)
+
+    @Test fun movingStartIntegratesFromFirstSampleAndReservesUnknownInterval() {
+        val a = fast(); val rotation = GyroVector(0.1, 0.0, 0.0)
+        assertEquals("anchor_pending", a.sample(1_020_000_000, 1_020_000_000, rotation, 3).reason)
+        assertEquals("anchor_pending", a.sample(1_040_000_000, 1_040_000_000, rotation, 3).reason)
+        val r = a.sample(1_060_000_000, 1_060_000_000, rotation, 3)
+        assertTrue(r.valid)
+        assertEquals(0.004, r.relativeRad, 1e-12)
+        assertEquals(0.00802 + 0.00004, r.uncertaintyRad, 1e-12)
+        assertEquals(1L, r.anchorEpoch)
+    }
+
+    @Test fun fastStartUsesFixedBiasAndAcceptsRestWithoutQuietWindow() {
+        val l = limits.copy(bias = GyroVector(0.02, 0.0, 0.0))
+        val a = fast(l); val v = GyroVector(0.12, 0.0, 0.0)
+        for (i in 0..2) {
+            val t = 1_000_000_000L + i * 20_000_000L
+            val r = a.sample(t, t, v, 3)
+            if (i < 2) assertEquals("anchor_pending", r.reason) else assertEquals(0.004, r.relativeRad, 1e-12)
+        }
+        val b = fast()
+        for (i in 0..2) {
+            val t = 1_000_000_000L + i * 20_000_000L
+            val r = b.sample(t, t, zero, 3)
+            if (i < 2) assertEquals("anchor_pending", r.reason) else assertTrue(r.valid)
+        }
+    }
+
+    @Test fun movingStartFailsClosedForBadRateAccelerationGapTimeAndAccuracy() {
+        fun first(a: PracticalGyroAnchor) = a.sample(1_000_000_000, 1_000_000_000, zero, 3)
+        assertEquals("rate_limit", fast().sample(1_000_000_000, 1_000_000_000, GyroVector(.3,0.0,0.0),3).reason)
+        val accel=fast(); first(accel)
+        assertEquals("acceleration_limit", accel.sample(1_020_000_000,1_020_000_000,GyroVector(.2,0.0,0.0),3).reason)
+        val gap=fast(); first(gap)
+        assertEquals("timestamp_gap",gap.sample(1_060_000_000,1_060_000_000,zero,3).reason)
+        val clock=fast(); first(clock)
+        assertEquals("timestamp_gap",clock.sample(1_000_000_000,1_000_000_000,zero,3).reason)
+        assertEquals("invalid_sample",fast().sample(1_000_000_000,1_100_000_000,zero,3).reason)
+        assertEquals("invalid_sample",fast().sample(1_000_000_000,1_000_000_000,zero,0).reason)
+        assertEquals("travel_limit",fast(travel = .01).sample(1_030_000_000,1_030_000_000,zero,3).reason)
+        val pending=fast(); first(pending)
+        assertEquals("anchor_pending",pending.check(1_010_000_000).reason)
+        assertEquals("sample_stale",pending.check(1_050_000_001).reason)
+    }
+
+    @Test fun totalRotationCountsMotionWithoutInventingAxes() {
+        val l=limits.copy(axis=zero, mode=PracticalGyroMode.TOTAL_ROTATION, maxOffAxisTravelRad=null)
+        val a=fast(l); val v=GyroVector(0.06,0.08,0.0)
+        for (i in 0..2) { val t=1_000_000_000L+i*20_000_000L
+            val r=a.sample(t,t,v,3)
+            if(i==2) { assertTrue(r.valid); assertEquals(.004,r.relativeRad,1e-12) }
+        }
+    }
+
+    @Test fun fastModeRequiresExplicitFiniteStartupBounds() {
+        fun construct(travel: Double?, speed: Double?) = PracticalGyroAnchor(limits, 1, 1_000_000_000,
+            300_000_000, 3_000_000_000, .005, .005, movingStart = true,
+            startupTravelRad = travel, startupMaxRateRadS = speed)
+        for ((travel,speed) in listOf(null to 0.3, 0.3 to null, Double.NaN to 0.3, 0.3 to 0.0)) {
+            try { construct(travel,speed); fail("invalid fast startup bounds accepted") }
+            catch (_: IllegalArgumentException) { }
+        }
+    }
+
 }

@@ -208,6 +208,18 @@ class LiveController<Frame : AutoCloseable>(
             source != expected.id || trackingEnabled != expected.tracking) false
         else { action(); true }
     }
+    /** Fresh exposure of the current tracking generation; never substitutes a different frame. */
+    internal fun currentCenteringExposure(nowNs: Long): ExposureEvidence? = publicationTransaction {
+        if (closed || !active || !trackingEnabled || tracking == null || mutableState.value.phase != LivePhase.RUNNING) return@publicationTransaction null
+        val signal = latestSelectionFrame ?: return@publicationTransaction null
+        val observation = signal.observation
+        val capture = observation.stamp.captureNs ?: return@publicationTransaction null
+        if (signal.kind != TrackingSampleKind.FRAME || observation.key.source != source || observation.key.generation != generation ||
+            observation.stamp.timingIssue(nowNs) != null || nowNs < capture || nowNs - capture >= MAX_TRACKING_SILENCE_NS) return@publicationTransaction null
+        ExposureEvidenceStore.get(source, capture)
+    }
+
+    private var latestSelectionFrame: TrackingSignal? = null
     private var generation = 0L
     private var revision = 0L
     private var source = 0L
@@ -610,6 +622,8 @@ class LiveController<Frame : AutoCloseable>(
     private fun publishTrackingState(next: LiveState) {
         val journal = diagnostics?.dryRun
         val signal = next.tracking
+        if (signal == null) latestSelectionFrame = null
+        else if (signal.kind == TrackingSampleKind.FRAME) latestSelectionFrame = signal
         if (journal != null) {
             if (signal == null && mutableState.value.tracking != null) {
                 journal.clear(CenteringSession(generation, source))
@@ -705,6 +719,7 @@ class LiveController<Frame : AutoCloseable>(
     }
 
     private fun invalidatePending() {
+        latestSelectionFrame = null
         val physical = physicalObserver
         physicalObserver = null
         physical?.invalidate?.invoke()
