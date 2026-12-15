@@ -82,6 +82,7 @@ fun CameraScreen(
             motion.ui.value.mode == "yolo" || BuildConfig.QNN_CAMERA_LK) else null
     }
     val controller = remember {
+        if (BuildConfig.DEMO_MODE) motion.mode("yolo_lk")
         val session = if (BuildConfig.QNN_DJI_CAMERA) {
             TrackingSession(::OpenCvLkTracker, lkContinuationTtlNs = 1_800_000_000L)
         } else TrackingSession(::OpenCvLkTracker)

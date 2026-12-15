@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
@@ -33,6 +34,12 @@ import ru.university.dronecv.qnn.QnnBenchmarkViewModel
 
 @Composable
 fun DroneApp() {
+    if (BuildConfig.DEMO_MODE) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+            CameraScreen(0.5f, 2, {}, {}) {}
+        }
+        return
+    }
     var mode by rememberSaveable { mutableIntStateOf(if (BuildConfig.QNN_DJI_CAMERA) 1 else 0) }
     var cameraConfidence by rememberSaveable { mutableFloatStateOf(0.5f) }
     var cameraThreads by rememberSaveable { mutableIntStateOf(2) }
